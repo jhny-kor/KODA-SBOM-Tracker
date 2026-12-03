@@ -177,7 +177,8 @@ def test_external_token_scope_and_read_only_java_impact():
         assert client.post(EXTERNAL + f"/tokens/{token['id']}/revoke", headers=csrf).json()["revokedAt"]
 
 
-def test_shared_private_ai_provider_for_koda_and_tracker(monkeypatch):
+@pytest.mark.parametrize("api_prefix", ["/v1", "/api/v1"])
+def test_shared_private_ai_provider_for_koda_and_tracker(monkeypatch, api_prefix):
     requests = []
 
     class Model(BaseHTTPRequestHandler):
@@ -186,15 +187,16 @@ def test_shared_private_ai_provider_for_koda_and_tracker(monkeypatch):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"choices": [{"message": {"content": "검토 참고"}}]}).encode())
+            self.wfile.write(json.dumps({"choices": [{"message": {"content": reply["content"]}}]}).encode())
 
         def log_message(self, *args):
             pass
 
+    reply = {"content": "검토 참고"}
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    endpoint = f"http://127.0.0.1:{server.server_port}/v1"
+    endpoint = f"http://127.0.0.1:{server.server_port}{api_prefix}"
     settings = get_settings()
     monkeypatch.setattr(settings, "ai_base_url", "")
     monkeypatch.setattr(settings, "ai_encryption_key", SecretStr(Fernet.generate_key().decode()))
@@ -217,23 +219,32 @@ def test_shared_private_ai_provider_for_koda_and_tracker(monkeypatch):
             with db_module.SessionLocal() as db:
                 assert db.get(SharedAISettings, 1).encrypted_key != secret
             assert client.post(AI + "/test", headers=csrf).json() == {"ok": True}
-            tracker = client.post(AI + f"/runs/{run_id}/summary", headers=csrf)
-            assert tracker.json() == {"summary": "검토 참고", "model": "internal-model", "advisory": True}
+            reply["content"] = "```json\n" + json.dumps({"overview": "KEV 없음, High 1건입니다.", "checks": ["재분석"], "priorities": [
+                {"id": "CVE-2025-30301", "reason": "High", "action": "수정 버전 확인"},
+                {"id": "CVE-2099-0001", "reason": "invented", "action": "drop"}]}, ensure_ascii=False) + "\n```"  # outer fence tolerated
+            tracker = client.post(AI + f"/runs/{run_id}/summary", headers=csrf).json()
+            assert tracker["summary"] == "KEV 없음, High 1건입니다." and tracker["briefing"]["checks"] == ["재분석"]
+            assert [item["id"] for item in tracker["briefing"]["priorities"]] == ["CVE-2025-30301"]  # invented ID dropped
+            assert tracker["briefing"]["priorities"][0]["severity"] == "high"  # displayed facts come from Tracker
+            assert tracker["stats"]["severityCounts"] == {"high": 1} and tracker["stats"]["findingCount"] == 1
+            reply["content"] = "검토 참고"
             endpoint_path = "/api/v1/integrations/koda/ai-summary"
             facts = {"severityCounts": {"high": 2}, "ruleIds": ["JAVA.001"]}
             assert client.post(endpoint_path, json=facts).status_code == 401
             koda_headers = {"Authorization": "Bearer test-koda-provisioning-secret"}
             assert client.post(endpoint_path, json={**facts, "ruleIds": ["/private/source"]}, headers=koda_headers).status_code == 422
             koda = client.post(endpoint_path, json=facts, headers=koda_headers)
-            assert koda.json() == tracker.json()
-            assert all(path == "/v1/chat/completions" and auth == f"Bearer {secret}" for path, auth, _ in requests)
+            assert koda.json() == {"summary": "검토 참고", "model": "internal-model", "advisory": True}
+            assert all(path == f"{api_prefix}/chat/completions" and auth == f"Bearer {secret}" for path, auth, _ in requests)
             assert [row[2]["model"] for row in requests] == ["internal-model"] * 3
             tracker_facts = json.loads(requests[1][2]["messages"][1]["content"])
-            assert tracker_facts == {"source": "tracker", "severityCounts": {"high": 1}, "cves": ["CVE-2025-30301"]}
+            assert tracker_facts["source"] == "tracker" and tracker_facts["severityCounts"] == {"high": 1}
+            assert [row["id"] for row in tracker_facts["findings"]] == ["CVE-2025-30301"] and tracker_facts["truncated"] is False
             assert json.loads(requests[2][2]["messages"][1]["content"]) == {"source": "koda", **facts}
 
             for disallowed in ("https://8.8.8.8/v1", "http://169.254.169.254/v1",
-                               "https://name:password@127.0.0.1/v1", "http://127.0.0.1/wrong"):
+                               "https://name:password@127.0.0.1/v1", "http://127.0.0.1/wrong",
+                               "http://127.0.0.1/v2/api/v1", "http://127.0.0.1/api/v1/chat/completions"):
                 assert client.put(AI + "/settings", json={"model": "internal-model", "baseUrl": disallowed},
                                   headers=csrf).status_code == 422
             assert client.put(AI + "/settings", json={"model": "internal-model", "baseUrl": "http://10.0.0.3/v1",

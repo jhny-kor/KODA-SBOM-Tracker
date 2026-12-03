@@ -7,7 +7,7 @@ import re
 import socket
 from threading import BoundedSemaphore
 from typing import Annotated, Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -21,6 +21,7 @@ from .db import Base, get_db
 from .models import AnalysisRevision, JobState, ProcessingState, SbomRun
 from .security import require_admin, require_csrf, require_permission
 from .services import audit
+from .vulnerability import cvss_score
 
 router = APIRouter(prefix="/api/v1/ai", tags=["Suite AI"])
 _PRIVATE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
@@ -137,12 +138,12 @@ def _provider_url(raw: str, *, error_status: int = 503):
         value = urlsplit(raw)
         port = value.port
         if (len(raw) > 512 or value.scheme not in {"http", "https"} or not value.hostname or value.username is not None
-                or value.password is not None or value.path.rstrip("/") != "/v1" or port == 0
+                or value.password is not None or value.path.rstrip("/") not in {"/v1", "/api/v1"} or port == 0
                 or "%" in value.netloc):
             raise ValueError
         return value
     except ValueError as exc:
-        raise HTTPException(error_status, "사내 AI의 HTTP 또는 HTTPS /v1 주소를 입력하세요") from exc
+        raise HTTPException(error_status, "사내 AI 서버의 HTTP 또는 HTTPS /v1 또는 /api/v1 주소를 입력하세요") from exc
 
 
 def _port(url):
@@ -251,7 +252,7 @@ def _call_model(row, facts, *, system, max_tokens, timeout):
         {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
     ]}, ensure_ascii=False).encode()
     try:
-        connection.request("POST", "/v1/chat/completions", body=payload, headers=headers)
+        connection.request("POST", f"{url.path.rstrip('/')}/chat/completions", body=payload, headers=headers)
         response = connection.getresponse()
         if response.status != 200:
             raise ValueError
@@ -302,17 +303,61 @@ def summarize_tracker_run(run_id: str, db: Session = Depends(get_db)):
         raise HTTPException(409, "완료된 Tracker 분석을 선택하세요")
     if ((analysis.data_sources or {}).get("vulnerabilityDataStatus") or {}).get("status") == "unavailable":
         raise HTTPException(409, "취약점 자료를 사용할 수 없는 분석입니다")
-    counts = Counter()
-    ids = set()
-    for row in analysis.findings or []:
-        if not isinstance(row, dict):
+    return run_summary(db, analysis.findings or [])
+
+
+def _cvss(record):
+    try:
+        score = float(cvss_score(record))
+    except (TypeError, ValueError):
+        return None
+    return score if 0 <= score <= 10 else None
+
+
+def _package_name(component: str) -> str:
+    """pkg:apk/alpine/brotli-libs@1.2.0-r0?arch=x86_64 -> brotli-libs; non-PURL names pass through."""
+    if not component.startswith("pkg:"):
+        return component
+    path = component.partition("#")[0].partition("?")[0]
+    path = path[:path.rfind("@")] if path.rfind("@") > path.rfind("/") else path
+    return unquote(path.rsplit("/", 1)[-1]) or component
+
+
+def run_summary(db: Session, findings: list):
+    """Brief one analysis. Counts and the priority rows come from Tracker; the model only explains them."""
+    counts, unique, rows, components = Counter(), set(), {}, set()
+    suppressed = 0
+    for record in findings:
+        if not isinstance(record, dict):
             continue
-        severity = str(row.get("severity", "")).lower()
-        counts[severity if severity in _SEVERITIES else "unknown"] += 1
-        identity = str(row.get("canonicalId") or row.get("id") or "").upper()
-        if re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,16}", identity) and len(ids) < 25:
-            ids.add(identity)
-    return summarize(db, {"source": "tracker", "severityCounts": dict(counts), "cves": sorted(ids)})
+        if (record.get("vex") or {}).get("suppressed"):
+            suppressed += 1
+            continue
+        counts[_severity(record)] += 1
+        identity = _text(record.get("canonicalId") or record.get("id"), 100)
+        unique.add(identity)
+        components.add((str(record.get("componentName") or record.get("component") or ""), str(record.get("version") or "")))
+        row = {"id": identity, "severity": _severity(record), "kev": record.get("kev") is True, "cvss": _cvss(record),
+               "component": _package_name(_text(record.get("componentName") or record.get("component"), 500))[:200],
+               "version": _text(record.get("version"), 100), "fixedIn": _text(record.get("fixedIn"))}
+        rows.setdefault((row["id"], row["component"], row["version"]), row)
+    ordered = sorted(rows.values(), key=lambda row: (not row["kev"], _SEVERITY_RANK.get(row["severity"], 9),
+                                                     -(row["cvss"] or -1), row["id"]))
+    stats = {"severityCounts": dict(counts), "findingCount": sum(counts.values()), "uniqueVulnerabilityCount": len(unique),
+             "kevCount": sum(row["kev"] for row in rows.values()), "fixableCount": sum(bool(row["fixedIn"]) for row in rows.values()),
+             "vulnerableComponentCount": len(components),
+             "suppressedCount": suppressed}
+    facts = {"source": "tracker", **stats, "findings": ordered[:_FACT_LIMIT], "truncated": len(ordered) > _FACT_LIMIT}
+    model, briefing = structured(db, facts, system=_RUN_SUMMARY_PROMPT, schema=RunSummary, max_tokens=3000)
+    known = {row["id"]: row for row in reversed(facts["findings"])}  # first (highest-priority) row wins
+    priorities, seen = [], set()
+    for item in briefing["priorities"]:  # invented or repeated IDs are dropped; displayed facts are Tracker's
+        if item["id"] in known and item["id"] not in seen:
+            seen.add(item["id"])
+            priorities.append({**known[item["id"]], "reason": item["reason"], "action": item["action"]})
+    briefing["priorities"] = priorities
+    return {"model": model, "summary": briefing["overview"], "briefing": briefing, "stats": stats,
+            "truncated": facts["truncated"], "advisory": True}
 
 
 def summarize_koda_facts(db, body):
@@ -360,6 +405,7 @@ _UPGRADE_PROMPT = _GUARD + (
     "배열이며 각 항목은 200자 이하입니다."
 )
 _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+_OUTER_FENCE = re.compile(r"\A\s*```(?:json)?[ \t]*\n(.*)\n```\s*\Z", re.DOTALL)
 _FACT_LIMIT = 30  # ponytail: row caps keep facts near 15 KB for small private models; add a byte budget if needed
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
 Long = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1200)]
@@ -375,6 +421,27 @@ class ComparisonBriefing(_Strict):
     newRisks: Long
     resolvedRisks: Long
     approvalChecks: list[Check] = Field(max_length=6)
+
+
+_RUN_SUMMARY_PROMPT = _GUARD + (
+    "overview는 이 분석 회차의 위험 현황을 3~5문장, 800자 이하로 설명합니다. KEV와 높은 심각도, "
+    "수정 버전이 있는 항목의 비율을 먼저 다루세요. priorities는 findings에서 먼저 조치할 항목 최대 8개이며 "
+    "id는 findings의 id를 그대로 씁니다. reason은 우선순위 근거(KEV, 심각도, CVSS, 수정 버전 유무)를 200자 이하로, "
+    "action은 fixedIn이 있으면 그 버전으로 올리는 조치를, 없으면 확인할 대안을 200자 이하로 적습니다. "
+    "checks는 조치 전후 확인할 항목 최대 6개입니다. truncated가 true이면 일부 항목만 제공됐다고 overview에 적으세요."
+)
+
+
+class RunPriority(_Strict):
+    id: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    reason: Check
+    action: Check
+
+
+class RunSummary(_Strict):
+    overview: Long
+    priorities: list[RunPriority] = Field(max_length=8)
+    checks: list[Check] = Field(max_length=6)
 
 
 class UpgradeNote(_Strict):
@@ -401,6 +468,7 @@ def _redact_tree(value):
 def structured(db: Session, facts, *, system, schema, max_tokens, timeout=60):
     """Return a schema-validated, redacted JSON answer; anything else is a 502, never free text."""
     model, raw = _complete(db, _redact_tree(facts), system=system, max_tokens=max_tokens, timeout=timeout)
+    raw = _OUTER_FENCE.sub(r"\1", raw)  # models such as Claude wrap the whole JSON in one ```json block
     try:
         value = schema.model_validate_json(raw).model_dump()
         decoded = json.dumps(value, ensure_ascii=False)  # catches fences written as JSON escapes too
@@ -493,3 +561,11 @@ def upgrade_explanation(db: Session, batch: dict):
             notes.setdefault(note["version"], note)
     explanation["candidates"] = list(notes.values())
     return {"model": model, "explanation": explanation, "advisory": True}
+
+
+if __name__ == "__main__":  # ponytail: self-check for the PURL display name
+    assert _package_name("pkg:apk/alpine/brotli-libs@1.2.0-r0?arch=x86_64&distro=alpine-3.23.4") == "brotli-libs"
+    assert _package_name("pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1") == "log4j-core"
+    assert _package_name("pkg:npm/%40scope/pkg@1.0.0") == "pkg" and _package_name("openssl") == "openssl"
+    print("ok")
+

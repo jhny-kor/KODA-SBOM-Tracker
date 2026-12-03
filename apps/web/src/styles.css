@@ -791,3 +791,4 @@ select, input, textarea, .form-row > label, .workflow-form > label, .workflow-fo
 .cpe-candidate-results li + li { border-top: 1px solid var(--border); margin-top: 7px; padding-top: 7px; }
 .cpe-candidate-results code, .cpe-candidate-results small { display: block; overflow-wrap: anywhere; }
 .cpe-candidate-results p { margin: 4px 0; }
+.ai-summary-stats { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }

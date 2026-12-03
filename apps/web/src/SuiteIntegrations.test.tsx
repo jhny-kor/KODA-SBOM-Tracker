@@ -66,3 +66,19 @@ it("clears the submitted API key and displays AI output as literal text", async 
   expect(await screen.findByText("<b>검토 참고</b>")).toBeInTheDocument();
   expect(document.querySelector("b")).toBeNull();
 });
+
+it("renders the structured run summary with Tracker counts and priority rows", async () => {
+  apiRequest.mockResolvedValueOnce({
+    summary: "KEV 1건이 있습니다.", truncated: true,
+    stats: { severityCounts: { critical: 1, high: 2 }, findingCount: 3, uniqueVulnerabilityCount: 3, kevCount: 1, fixableCount: 2, vulnerableComponentCount: 2, suppressedCount: 1 },
+    briefing: { overview: "KEV 1건이 있습니다.", checks: ["재분석 후 해소 확인"], priorities: [
+      { id: "CVE-2021-44228", severity: "critical", kev: true, cvss: 10, component: "log4j-core", version: "2.14.1", fixedIn: "2.17.1", reason: "KEV 등재", action: "2.17.1로 업그레이드" }] },
+  });
+  render(<TrackerAISummary runId="r1" />);
+  fireEvent.click(screen.getByRole("button", { name: "사내 AI로 요약" }));
+  expect(await screen.findByText("CVE-2021-44228")).toBeInTheDocument();
+  expect(screen.getByText("2.17.1로 업그레이드")).toBeInTheDocument();
+  expect(screen.getByText("재분석 후 해소 확인")).toBeInTheDocument();
+  expect(screen.getByText(/VEX 억제 1건 제외/)).toBeInTheDocument();
+  expect(screen.getByText(/상위 30개 항목만/)).toBeInTheDocument();
+});

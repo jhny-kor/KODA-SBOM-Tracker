@@ -59,7 +59,7 @@ export function SharedAISettingsPanel() {
         <input type="url" required value={baseUrl} maxLength={512} disabled={busy}
           placeholder="https://ai-gateway.internal/v1" onChange={event => { setBaseUrl(event.target.value); setClearKey(false); setApiKey(""); }} />
       </label>
-      <p className="muted">사내 AI 서버의 /v1 주소를 입력하세요.</p>
+      <p className="muted">사내 AI 서버에서 사용하는 /v1 또는 /api/v1 주소를 입력하세요.</p>
       <div className="run-metadata-fields">
         <label>모델 ID<input required value={model} maxLength={128} disabled={busy} onChange={event => setModel(event.target.value)} /></label>
         <label>AI API 키<input type="password" autoComplete="new-password" value={apiKey} maxLength={4096} disabled={busy || clearKey} placeholder={settings.hasKey && !addressChanged ? "등록됨 · 교체할 때만 입력" : "서버가 키를 요구할 때 입력"} onChange={event => setApiKey(event.target.value)} /></label>
@@ -74,23 +74,50 @@ export function SharedAISettingsPanel() {
   </section>;
 }
 
+type RunPriority = { id: string; severity: string; kev: boolean; cvss: number | null; component: string; version: string; fixedIn: string; reason: string; action: string };
+type RunSummary = {
+  summary: string; truncated?: boolean;
+  briefing?: { overview: string; priorities: RunPriority[]; checks: string[] };
+  stats?: { severityCounts: Record<string, number>; findingCount: number; uniqueVulnerabilityCount: number; kevCount: number; fixableCount: number; vulnerableComponentCount: number; suppressedCount: number };
+};
+// ponytail: mirrors App.tsx severityLabel; importing App here would be circular.
+const severityLabels: Record<string, string> = { critical: "치명", high: "높음", medium: "중간", low: "낮음", info: "정보", unknown: "미확인" };
+const severityOrder = Object.keys(severityLabels);
+const SeverityPill = ({ value }: { value: string }) => <span className={`severity-pill ${severityLabels[value] ? value : "unknown"}`}>{severityLabels[value] || value}</span>;
+
 export function TrackerAISummary({ runId }: { runId: string }) {
-  const [summary, setSummary] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function generate() {
-    setBusy(true); setError(""); setSummary("");
-    try {
-      const result = await request<{ summary: string }>(`/api/v1/ai/runs/${encodeURIComponent(runId)}/summary`, { method: "POST" });
-      setSummary(result.summary);
-    } catch (cause) { setError((cause as Error).message); }
-    finally { setBusy(false); }
-  }
-  return <section className="run-metadata-section" aria-label="공통 AI 분석 요약">
-    <button className="secondary" type="button" disabled={busy} onClick={() => void generate()}>{busy ? "요약 생성 중…" : "사내 AI로 요약"}</button>
-    <p className="muted">심각도별 건수와 최대 25개 CVE ID를 사내 모델에 보냅니다. 응답은 검토 참고용입니다.</p>
+  const { result, error, busy, run } = useAIRequest<RunSummary>(`/api/v1/ai/runs/${encodeURIComponent(runId)}/summary`);
+  const stats = result?.stats;
+  const briefing = result?.briefing;
+  return <section className="run-metadata-section ai-run-summary" aria-label="공통 AI 분석 요약">
+    <button className="secondary" type="button" disabled={busy} onClick={() => void run()}>{busy ? "요약 생성 중…" : "사내 AI로 요약"}</button>
+    <p className="muted">심각도별 건수와 우선순위 상위 30개 취약점(ID·구성요소·버전·심각도·KEV·CVSS·수정 버전)을 사내 모델에 보냅니다. VEX로 억제된 항목은 제외합니다. 응답은 검토 참고용입니다.</p>
     {error && <p className="form-message" role="alert">{error}</p>}
-    {summary && <p role="status" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{summary}</p>}
+    {result && <div role="status">
+      {stats && <>
+        <h4>현황 (Tracker 집계)</h4>
+        <p className="ai-summary-stats">
+          {severityOrder.filter(name => stats.severityCounts[name]).map(name => <span key={name}><SeverityPill value={name} /> {stats.severityCounts[name]}건</span>)}
+        </p>
+        <p className="muted">취약점 발견 {stats.findingCount}건 · 고유 취약점 {stats.uniqueVulnerabilityCount}개 · 취약 구성요소 {stats.vulnerableComponentCount}개 · KEV {stats.kevCount}건 · 수정 버전 있음 {stats.fixableCount}건{stats.suppressedCount ? ` · VEX 억제 ${stats.suppressedCount}건 제외` : ""}</p>
+      </>}
+      <h4>요약</h4>
+      <p style={preWrap}>{briefing?.overview ?? result.summary}</p>
+      {!!briefing?.priorities.length && <>
+        <h4>우선 조치 대상</h4>
+        <div className="table-scroll"><table><thead><tr><th>취약점</th><th>구성요소 / 버전</th><th>위험도</th><th>수정 버전</th><th>우선 이유</th><th>권장 조치</th></tr></thead>
+          <tbody>{briefing.priorities.map(item => <tr key={item.id}>
+            <td className="mono">{item.id}</td>
+            <td style={preWrap}>{item.component || "-"}<br /><span className="muted">{item.version || "버전 없음"}</span></td>
+            <td><SeverityPill value={item.severity} />{item.kev && <> <strong>KEV</strong></>}{item.cvss !== null && <><br /><span className="muted">CVSS {item.cvss}</span></>}</td>
+            <td style={preWrap}>{item.fixedIn || "없음"}</td>
+            <td style={preWrap}>{item.reason}</td>
+            <td style={preWrap}>{item.action}</td>
+          </tr>)}</tbody></table></div>
+      </>}
+      {!!briefing?.checks.length && <><h4>조치 전후 확인</h4><ul className="paths">{briefing.checks.map((item, index) => <li key={index} style={preWrap}>{item}</li>)}</ul></>}
+      {result.truncated && <p className="muted">상위 30개 항목만 전달했습니다. 전체 목록은 취약점 탭에서 확인하세요.</p>}
+    </div>}
   </section>;
 }
 
