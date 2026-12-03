@@ -266,7 +266,7 @@ export interface PageResult<T> {
 export interface UserSummary {
   id?: string;
   username: string;
-  displayName?: string;
+  displayName?: string | null;
   department?: string;
   role: string;
   active: boolean;

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from koda_tracker import config, db as database, main, security
 from koda_tracker.config import Settings
 from koda_tracker.models import (AnalysisRevision, ApiToken, AuditEvent, Environment, FeatureUpgrade, LdapSettings,
-    ProcessingState, JobState, Release, Role, RolePolicy, RunComponent, SbomPolicyRevision, SbomRun, Service, User, UserSession,
+    ProcessingState, JobState, Release, Role, RolePolicy, RunComponent, SbomPolicyRevision, SbomRun, Service, UserSession,
     VulnerabilityDataBundle)
 from koda_tracker.reanalysis import ReanalysisSchedule
 
@@ -60,10 +60,15 @@ def _legacy_installation(engine, artifact, ldap_key):
         for statement in LEGACY_DDL:
             connection.execute(text(statement))
     runs = Table("sbom_runs", MetaData(), autoload_with=engine)
+    users = Table("users", MetaData(), autoload_with=engine)  # legacy columns only; the ORM model has newer ones
     with Session(engine) as session:
+        session.execute(users.insert(), [
+            {"id": "old-admin", "username": "upgrade-admin", "role": Role.ADMIN.name, "password_hash": password_hash, "active": True,
+             "approval_state": "approved", "auth_source": "local", "created_at": stamp},
+            {"id": "old-reader", "username": "upgrade-reader", "role": Role.VIEWER.name, "password_hash": password_hash, "active": True,
+             "approval_state": "approved", "auth_source": "local", "created_at": stamp},
+        ])
         session.add_all([
-            User(id="old-admin", username="upgrade-admin", role=Role.ADMIN, password_hash=password_hash, active=True, approval_state="approved", auth_source="local", created_at=stamp),
-            User(id="old-reader", username="upgrade-reader", role=Role.VIEWER, password_hash=password_hash, active=True, approval_state="approved", auth_source="local", created_at=stamp),
             Service(id="old-service", slug="upgrade-service", name="기존 결제 서비스", active=True, created_at=stamp),
             Environment(id="old-prod", slug="prod", name="기존 운영 환경", sort_order=40, active=True),
         ])

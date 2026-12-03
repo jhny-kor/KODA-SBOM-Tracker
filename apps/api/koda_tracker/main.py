@@ -1105,6 +1105,7 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
                 raise HTTPException(403, "LDAP 인증은 성공했지만 Tracker 사용자 승인이 필요합니다")
             user = User(
                 username=local_username,
+                display_name=identity.display_name,
                 password_hash=hash_password(secrets.token_urlsafe(32)),
                 role=_ldap_role(identity.groups, row.group_mappings, row.default_role),
                 active=False,
@@ -1126,6 +1127,8 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
         if not user.active or user.approval_state == "deleted":
             db.commit()
             raise HTTPException(403, "비활성화된 계정입니다")
+        if identity.display_name is not None:
+            user.display_name = identity.display_name
         return _complete_login(db, response, user)
     try:
         username = _normalize_username(body.username)
@@ -1457,7 +1460,7 @@ def list_users(db: Session = Depends(get_db), _=Depends(require_permission("user
     policy = db.get(RolePolicy, principal.role)
     can_roles = "roles.manage" in set(policy.permissions if policy else DEFAULT_ROLE_PERMISSIONS.get(principal.role, ()))
     return [
-        _user_payload(item)
+        {**_user_payload(item), "displayName": item.display_name}
         for item in db.scalars(select(User).order_by(User.username))
         if can_roles or item.role not in {Role.ADMIN, Role.MANAGER}
     ]

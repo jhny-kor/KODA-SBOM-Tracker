@@ -79,6 +79,7 @@ def test_ldap_settings_encrypt_bind_password_and_provision_session(monkeypatch: 
                     username=username,
                     subject="directory-subject-1",
                     groups=("CN=KODA-Admins,DC=example,DC=test",),
+                    display_name="김가람",
                 ),
             )
             login = client.post(
@@ -88,6 +89,7 @@ def test_ldap_settings_encrypt_bind_password_and_provision_session(monkeypatch: 
             assert login.status_code == 403
             pending = next(item for item in client.get("/api/v1/users").json() if item["username"] == username)
             assert pending["status"] == "pending"
+            assert pending["displayName"] == "김가람"
             approved = client.post(f"/api/v1/users/{pending['id']}/approve", headers=headers)
             assert approved.status_code == 200
             assert approved.json()["status"] == "active"
@@ -100,6 +102,52 @@ def test_ldap_settings_encrypt_bind_password_and_provision_session(monkeypatch: 
             assert login.json()["user"]["role"] == "admin"
             assert login.json()["user"]["authSource"] == "ldap"
             assert client.get("/api/v1/auth/session").status_code == 204
+    finally:
+        _cleanup(username)
+
+
+def test_existing_ldap_user_gets_display_name_on_successful_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    username = "ldap-existing-display"
+    display_name: str | None = "김가람"
+
+    def directory_identity(config, supplied_username, password, **kwargs) -> LdapIdentity:
+        if password != "directory-password":
+            raise LdapInvalidCredentials
+        return LdapIdentity(username, "existing-display-subject", (), display_name)
+
+    monkeypatch.setattr("koda_tracker.main.authenticate_user", directory_identity)
+    try:
+        with TestClient(app) as admin, TestClient(app) as user:
+            headers = _admin(admin)
+            assert admin.put("/api/v1/settings/ldap", json=_ldap_body(), headers=headers).status_code == 200
+            with SessionLocal() as db:
+                existing = User(username=username, password_hash="not-used", auth_source="ldap", ldap_subject="existing-display-subject")
+                db.add(existing)
+                db.commit()
+                user_id = existing.id
+
+            def listed_user() -> dict:
+                return next(item for item in admin.get("/api/v1/users").json() if item["id"] == user_id)
+
+            assert listed_user()["displayName"] is None
+            credentials = {"username": username, "password": "directory-password", "useLdap": True}
+            assert user.post("/api/v1/auth/login", json={**credentials, "password": "wrong"}).status_code == 401
+            assert listed_user()["displayName"] is None
+
+            response = user.post("/api/v1/auth/login", json=credentials)
+            assert response.status_code == 200
+            assert response.json()["user"]["id"] == user_id
+            assert listed_user()["displayName"] == "김가람"
+            assert listed_user()["username"] == username
+            assert user.get("/api/v1/users").status_code == 403
+
+            display_name = "김하늘"
+            assert user.post("/api/v1/auth/login", json=credentials).status_code == 200
+            assert listed_user()["displayName"] == "김하늘"
+
+            display_name = None
+            assert user.post("/api/v1/auth/login", json=credentials).status_code == 200
+            assert listed_user()["displayName"] == "김하늘"
     finally:
         _cleanup(username)
 
@@ -346,6 +394,7 @@ class _Connection:
         self.result = {"result": 0}
 
     def search(self, base: str, search_filter: str, *, attributes: list[str], size_limit: int) -> bool:
+        assert {"sn", "givenName"} <= set(attributes)
         self.filters.append(search_filter)
         return True
 
@@ -361,6 +410,8 @@ def test_ldap_filter_escapes_input_and_requires_one_directory_entry(monkeypatch:
             "sAMAccountName": ["ldap-user"],
             "objectGUID": [b"\x01\x02"],
             "memberOf": ["CN=Readers,DC=example,DC=test"],
+            "SN": [" 김 "],
+            "givenname": [" 가람 "],
         },
     )
     calls: list[str] = []
@@ -392,8 +443,12 @@ def test_ldap_filter_escapes_input_and_requires_one_directory_entry(monkeypatch:
     identity = authenticate_user(config, "a*)(uid=*)", "password", before_bind=check_account_limit)
     assert identity.username == "ldap-user"
     assert identity.subject == base64.urlsafe_b64encode(b"\x01\x02").rstrip(b"=").decode()
+    assert identity.display_name == "김가람"
     assert "\\2a" in filters[0] and "\\29" in filters[0]
     assert calls == ["svc@example.test", "CN=LDAP User,DC=example,DC=test"]
+
+    del entry.entry_attributes_as_dict["givenname"]
+    assert authenticate_user(config, "one", "password").display_name is None
 
     monkeypatch.setattr(ldap_auth, "_bind", lambda config, user, password: _Connection([entry, entry], []))
     with pytest.raises(LdapInvalidCredentials):

@@ -43,11 +43,12 @@ select option, select optgroup { background-color: #fff; }
 .gitlab-service-flow-table th:nth-child(1) { width: 55%; }
 .gitlab-service-flow-table th:nth-child(2) { width: 30%; }
 .gitlab-service-flow-table th:nth-child(3) { width: 15%; }
-.table-scroll > .settings-users-flow-table { min-width: 600px; }
-.settings-users-flow-table th:nth-child(1) { width: calc(100% - 420px); }
-.settings-users-flow-table th:nth-child(2) { width: 110px; }
-.settings-users-flow-table th:nth-child(3) { width: 100px; }
-.settings-users-flow-table th:nth-child(4) { width: 210px; }
+.table-scroll > .settings-users-flow-table { min-width: 620px; }
+.settings-users-flow-table th:nth-child(1) { width: 100px; }
+.settings-users-flow-table th:nth-child(2) { width: calc(100% - 520px); }
+.settings-users-flow-table th:nth-child(3) { width: 110px; }
+.settings-users-flow-table th:nth-child(4) { width: 100px; }
+.settings-users-flow-table th:nth-child(5) { width: 210px; }
 .settings-users-flow-table td select { width: 100%; min-width: 0; max-width: 100%; }
 .table-scroll > .settings-tokens-flow-table { min-width: 650px; }
 .settings-tokens-flow-table th:nth-child(1), .settings-tokens-flow-table th:nth-child(2) { width: calc(50% - 147px); }

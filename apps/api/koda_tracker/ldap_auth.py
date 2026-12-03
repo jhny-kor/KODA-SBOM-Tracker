@@ -44,6 +44,7 @@ class LdapIdentity:
     username: str
     subject: str
     groups: tuple[str, ...]
+    display_name: str | None = None
 
 
 def _unbind(connection: Connection) -> None:
@@ -53,8 +54,8 @@ def _unbind(connection: Connection) -> None:
         pass
 
 
-def _attribute(entry, name: str) -> str:
-    values = entry.entry_attributes_as_dict.get(name, [])
+def _attribute(attributes: dict, name: str) -> str:
+    values = attributes.get(name.casefold(), [])
     if isinstance(values, (list, tuple)):
         value = values[0] if values else ""
     else:
@@ -62,8 +63,8 @@ def _attribute(entry, name: str) -> str:
     return str(value).strip() if value is not None else ""
 
 
-def _subject(entry, name: str) -> str:
-    value = entry.entry_attributes_as_dict.get(name)
+def _subject(attributes: dict, name: str) -> str:
+    value = attributes.get(name.casefold())
     if isinstance(value, (list, tuple)):
         value = value[0] if len(value) == 1 else None
     if isinstance(value, bytes):
@@ -71,8 +72,8 @@ def _subject(entry, name: str) -> str:
     return str(value).strip() if value is not None else ""
 
 
-def _attributes(entry, name: str) -> tuple[str, ...]:
-    values = entry.entry_attributes_as_dict.get(name, [])
+def _attributes(attributes: dict, name: str) -> tuple[str, ...]:
+    values = attributes.get(name.casefold(), [])
     if not isinstance(values, (list, tuple)):
         values = [values]
     return tuple(str(value).strip() for value in values if str(value).strip())
@@ -140,9 +141,9 @@ def authenticate_user(
     service = _bind(config, config.bind_dn, config.bind_password)
     try:
         user_filter = config.user_filter.replace("{username}", escape_filter_chars(username))
-        attributes = {config.login_attribute, config.username_attribute, config.subject_attribute, config.group_attribute}
+        requested = {config.login_attribute, config.username_attribute, config.subject_attribute, config.group_attribute, "sn", "givenName"}
         try:
-            found = service.search(config.base_dn, user_filter, attributes=sorted(attributes), size_limit=2)
+            found = service.search(config.base_dn, user_filter, attributes=sorted(requested), size_limit=2)
         except (LDAPException, OSError, ssl.SSLError, TimeoutError) as exc:
             raise LdapUnavailable("LDAP 사용자 검색에 실패했습니다") from exc
         if not found:
@@ -151,11 +152,16 @@ def authenticate_user(
             raise LdapInvalidCredentials
         entry = service.entries[0]
         user_dn = entry.entry_dn
-        identity_username = _attribute(entry, config.username_attribute) or _attribute(entry, config.login_attribute)
-        identity_subject = _subject(entry, config.subject_attribute)
+        attributes = {name.casefold(): values for name, values in entry.entry_attributes_as_dict.items()}
+        identity_username = _attribute(attributes, config.username_attribute) or _attribute(attributes, config.login_attribute)
+        identity_subject = _subject(attributes, config.subject_attribute)
         if not identity_username or len(identity_username) > 128 or not identity_subject or len(identity_subject) > 512:
             raise LdapInvalidCredentials
-        groups = _attributes(entry, config.group_attribute)
+        groups = _attributes(attributes, config.group_attribute)
+        surname = _attribute(attributes, "sn")
+        given_name = _attribute(attributes, "givenName")
+        full_name = surname + given_name
+        display_name = full_name if surname and given_name and len(full_name) <= 200 else None
     finally:
         _unbind(service)
 
@@ -163,6 +169,6 @@ def authenticate_user(
         before_bind(identity_subject)
     user_connection = _bind(config, user_dn, password)
     try:
-        return LdapIdentity(username=identity_username, subject=identity_subject, groups=groups)
+        return LdapIdentity(username=identity_username, subject=identity_subject, groups=groups, display_name=display_name)
     finally:
         _unbind(user_connection)

@@ -81,6 +81,28 @@ describe("KODA SBOM Tracker", () => {
     expect(formatSeoulDateTime("2026-08-28T00:00:00")).toBe("2026-08-28 09:00:00");
   });
 
+  it("shows the LDAP display name and login ID in separate user columns", () => {
+    render(<SettingsPage
+      users={[
+        { id: "ldap-user", username: "directory-user", displayName: "김가람", role: "viewer", active: true },
+        { id: "local-user", username: "local-user", displayName: null, role: "viewer", active: true },
+      ]} services={[]} tokens={[]} ldapSettings={null} policies={[]} roleCatalog={[]}
+      bundles={[]} auditEvents={[]} isAdmin canVulnerability={false}
+      canVulnerabilityManage={false} canAudit={false} canUsers canTokens={false}
+      canPolicyEdit={false} canRoles={false}
+      onSync={async () => {}} onActivate={async () => {}} onPolicyChanged={async () => {}}
+      onLdapChanged={() => {}} onChanged={() => {}}
+    />);
+    const table = within(screen.getByRole("region", { name: "사용자 목록 가로 스크롤" }));
+    const [nameColumn, loginIdColumn] = table.getAllByRole("columnheader");
+    expect(nameColumn).toHaveAccessibleName("성명");
+    expect(loginIdColumn).toHaveAccessibleName("로그인 ID");
+    const ldapRow = within(table.getByRole("row", { name: /directory-user/ }));
+    const localRow = within(table.getByRole("row", { name: /local-user/ }));
+    expect(ldapRow.getAllByRole("cell").slice(0, 2).map((cell) => cell.textContent)).toEqual(["김가람", "directory-user"]);
+    expect(localRow.getAllByRole("cell").slice(0, 2).map((cell) => cell.textContent)).toEqual(["—", "local-user"]);
+  });
+
   it("shows service settings to services.view without management actions", () => {
     render(<SettingsPage
       users={[]} services={[{ id: "svc", name: "결제 API", slug: "payment", active: true }]}

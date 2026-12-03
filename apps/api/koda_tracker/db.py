@@ -44,7 +44,7 @@ def ensure_user_approval_state_column(bind=engine) -> None:
 
 
 def ensure_user_identity_columns(bind=engine) -> None:
-    """Add the auth-source boundary used to prevent local/LDAP identity collisions."""
+    """Add LDAP identity and display fields to an existing users table."""
     if "users" not in inspect(bind).get_table_names():
         return
     columns = {column["name"] for column in inspect(bind).get_columns("users")}
@@ -53,6 +53,9 @@ def ensure_user_identity_columns(bind=engine) -> None:
             connection.execute(text("ALTER TABLE users ADD COLUMN auth_source VARCHAR(16) NOT NULL DEFAULT 'local'"))
         if "ldap_subject" not in columns:
             connection.execute(text("ALTER TABLE users ADD COLUMN ldap_subject VARCHAR(512)"))
+        if "display_name" not in columns:
+            guard = "IF NOT EXISTS " if bind.dialect.name == "postgresql" else ""
+            connection.execute(text(f"ALTER TABLE users ADD COLUMN {guard}display_name VARCHAR(200)"))
         connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_users_ldap_subject ON users (ldap_subject)"))
 
 

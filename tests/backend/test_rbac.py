@@ -380,6 +380,7 @@ def test_sqlite_legacy_user_table_accepts_manager_without_rebuild() -> None:
         db.commit()
         assert db.scalar(text("SELECT role FROM users WHERE username = 'sqlite-manager'")) == "MANAGER"
         assert db.scalar(text("SELECT approval_state FROM users WHERE username = 'legacy-admin'")) == "approved"
+        assert db.scalar(text("SELECT display_name FROM users WHERE username = 'legacy-admin'")) is None
 
 
 def test_environment_active_migration_is_additive_and_idempotent() -> None:
