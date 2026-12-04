@@ -129,10 +129,26 @@ def _latest_runs(db: Session, principal, environment_id: str | None = None) -> s
     return set(db.scalars(select(ranked.c.id).where(ranked.c.position == 1)))
 
 
+def _latest_identity_corrections():
+    """Newest rename/removal per service, environment and component identity."""
+    correction = RunComponentCorrection
+    ranked = select(Release.service_id, Release.environment_id, correction.identity_key, correction.name,
+        correction.library_coordinate, correction.removed, SbomRun.created_at, func.row_number().over(
+            partition_by=(Release.service_id, Release.environment_id, correction.identity_key),
+            order_by=(SbomRun.created_at.desc(), SbomRun.id.desc())).label("position"),
+    ).join(SbomRun, SbomRun.id == correction.run_id).join(Release, Release.id == SbomRun.release_id).where(
+        or_(correction.name.is_not(None), correction.removed.is_(True))).subquery()
+    return select(ranked).where(ranked.c.position == 1).subquery("inherited_correction")
+
+
 # SBOM inspector corrections win: removed components drop out and corrected
 # names/versions replace the original values, including the library identity.
-_EFFECTIVE_COORDINATE = func.coalesce(RunComponentCorrection.library_coordinate, RunComponent.library_coordinate)
-_EFFECTIVE_NAME = func.coalesce(RunComponentCorrection.name, RunComponent.name)
+# Earlier rounds of the same service/environment inherit the newest rename or
+# removal unless they carry their own correction; versions stay per round and
+# later rounds keep what their own SBOM says.
+_INHERITED = _latest_identity_corrections()
+_EFFECTIVE_COORDINATE = func.coalesce(RunComponentCorrection.library_coordinate, _INHERITED.c.library_coordinate, RunComponent.library_coordinate)
+_EFFECTIVE_NAME = func.coalesce(RunComponentCorrection.name, _INHERITED.c.name, RunComponent.name)
 _EFFECTIVE_VERSION = func.coalesce(RunComponentCorrection.version, RunComponent.version)
 
 
@@ -142,14 +158,18 @@ def _scoped(columns, principal, *, environment_id: str | None = None, q: str = "
         Release, SbomRun.release_id == Release.id).join(Service, Release.service_id == Service.id).join(
         Environment, Release.environment_id == Environment.id).outerjoin(correction, and_(
         correction.run_id == RunComponent.run_id, correction.identity_key == RunComponent.identity_key,
-    )).where(environment_scope(principal, Release.environment_id), correction.removed.is_not(True))
+    )).outerjoin(_INHERITED, and_(_INHERITED.c.service_id == Release.service_id, _INHERITED.c.environment_id == Release.environment_id,
+        _INHERITED.c.identity_key == RunComponent.identity_key, SbomRun.created_at < _INHERITED.c.created_at,
+    )).where(environment_scope(principal, Release.environment_id), correction.removed.is_not(True),
+        # A round's own correction row decides its removal state; otherwise the inherited one does.
+        or_(correction.removed.is_not(None), _INHERITED.c.removed.is_not(True)))
     if environment_id:
         query = query.where(Release.environment_id == environment_id)
     if q:
         pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         query = query.where(or_(_EFFECTIVE_NAME.ilike(pattern, escape="\\"), _EFFECTIVE_COORDINATE.ilike(pattern, escape="\\"),
             # The original PURL still names the old package after a name correction.
-            and_(correction.name.is_(None), or_(RunComponent.purl.ilike(pattern, escape="\\"),
+            and_(correction.name.is_(None), _INHERITED.c.name.is_(None), or_(RunComponent.purl.ilike(pattern, escape="\\"),
                 RunComponent.identity_key.ilike(pattern, escape="\\")))))
     if version:
         query = query.where(_EFFECTIVE_VERSION == version)
@@ -239,8 +259,9 @@ def library_detail(
         SbomRun.state, SbomRun.archived_at, Release.version.label("release_version"), Service.id.label("service_id"),
         Service.name.label("service_name"), Environment.id.label("environment_id"), Environment.name.label("environment_name"),
     ], _, environment_id=environmentId).where(or_(  # spelled out so the coordinate index serves uncorrected rows
-        and_(correction.library_coordinate.is_(None), RunComponent.library_coordinate == coordinate),
-        correction.library_coordinate == coordinate)).execution_options(yield_per=1000)).mappings()
+        and_(correction.library_coordinate.is_(None), _INHERITED.c.library_coordinate.is_(None), RunComponent.library_coordinate == coordinate),
+        correction.library_coordinate == coordinate,
+        and_(correction.library_coordinate.is_(None), _INHERITED.c.library_coordinate == coordinate))).execution_options(yield_per=1000)).mappings()
     matches = [_observation(row, current) for row in rows]
     if not matches:
         raise HTTPException(404, "라이브러리 관측 기록을 찾을 수 없습니다")

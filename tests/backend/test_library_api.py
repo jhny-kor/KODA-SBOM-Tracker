@@ -309,3 +309,25 @@ def test_inspector_corrections_replace_names_and_removed_components_leave_invent
     assert detail(context, "pkg:npm/new-name")["historicalObservations"][0]["libraryVersion"] == "9.9"
     for coordinate in ("pkg:npm/old-name", "pkg:npm/removed-lib"):
         assert context.client.get("/api/v1/libraries/detail", params={"key": library_key(coordinate)}).status_code == 404
+
+
+def test_earlier_rounds_inherit_newest_rename_and_removal_but_later_rounds_keep_their_sbom(context):
+    context.db.add(Release(id="release-qa", service_id="service", environment_id="qa", version="q1"))
+    for number, versions in ((1, ("1.0",)), (2, ("2.0",)), (3, ("3.0",))):
+        add_run(context, number, versions, name="old-name")
+    add_run(context, 4, ("1.0",), name="false-hit")
+    add_run(context, 5, ("1.0",), name="false-hit")
+    add_run(context, 6, ("1.0",), name="old-name", release="release-qa")  # other environment, never inherits
+    def component(run_id):
+        return context.db.scalar(select(RunComponent).where(RunComponent.run_id == run_id))
+    renamed = component("run-2")
+    context.db.add_all([RunComponentCorrection(run_id="run-2", identity_key=renamed.identity_key, name="new-name", version="2.1", revision=1,
+            library_coordinate=corrected_coordinate(renamed.purl, renamed.component_type, renamed.group_name, "new-name")),
+        RunComponentCorrection(run_id="run-5", identity_key=component("run-5").identity_key, revision=1, removed=True)])
+    context.db.commit()
+    items = {item["name"]: item for item in context.client.get("/api/v1/libraries").json()["items"]}
+    assert set(items) == {"new-name", "old-name"}
+    assert items["new-name"]["versions"] == ["1.0", "2.1"] and items["new-name"]["observationCount"] == 2
+    assert items["old-name"]["versions"] == ["1.0", "3.0"] and items["old-name"]["observationCount"] == 2
+    assert [entry["libraryVersion"] for entry in detail(context, "pkg:npm/new-name")["historicalObservations"]] == ["2.1", "1.0"]
+    assert context.client.get("/api/v1/libraries/detail", params={"key": library_key("pkg:npm/false-hit")}).status_code == 404
