@@ -154,6 +154,18 @@ def ensure_component_correction_removal_column(bind=engine) -> None:
             ))
 
 
+def ensure_library_coordinate_columns(bind=engine) -> None:
+    """Add stored library identities; values are filled by backfill_library_coordinates."""
+    guard = "IF NOT EXISTS " if bind.dialect.name == "postgresql" else ""
+    with bind.begin() as connection:
+        for table, column, kind in (("run_components", "library_coordinate", "TEXT"), ("run_components", "library_ecosystem", "VARCHAR(64)"),
+                                    ("run_component_corrections", "library_coordinate", "TEXT")):
+            if column not in {value["name"] for value in inspect(connection).get_columns(table)}:
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {guard}{column} {kind}"))
+        using = "USING hash " if bind.dialect.name == "postgresql" else ""
+        connection.execute(text(f"CREATE INDEX IF NOT EXISTS ix_run_components_library_coordinate ON run_components {using}(library_coordinate)"))
+
+
 def ensure_native_policy_columns(bind=engine) -> None:
     """Preserve historical findings; old revisions remain explicitly unevaluated."""
     if "analysis_revisions" not in inspect(bind).get_table_names():

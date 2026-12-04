@@ -89,11 +89,13 @@ def _legacy_installation(engine, artifact, ldap_key):
                  archived_at=stamp, archive_reason="기존 보관 사유", created_at=stamp - timedelta(days=365)),
         ])
         session.flush()
+        session.execute(Table("run_components", MetaData(), autoload_with=engine).insert(), [
+            {"id": "old-component", "run_id": "old-run", "identity_key": "purl:pkg:pypi/upgrade-example", "identity_status": "identified",
+             "component_type": "library", "name": "upgrade-example", "group_name": "", "version": "1.0.0", "purl": component["purl"], "bom_ref": "old-ref",
+             "search_text": "upgrade-example 1.0.0 pkg:pypi/upgrade-example@1.0.0 old-ref", "sha256": "b" * 64,
+             "licenses": [{"license": {"id": "MIT"}}], "properties": [{"name": "old-description", "value": description}]},
+        ])
         session.add_all([
-            RunComponent(id="old-component", run_id="old-run", identity_key="purl:pkg:pypi/upgrade-example", identity_status="identified",
-                         component_type="library", name="upgrade-example", group_name="", version="1.0.0", purl=component["purl"], bom_ref="old-ref",
-                         search_text="upgrade-example 1.0.0 pkg:pypi/upgrade-example@1.0.0 old-ref", sha256="b" * 64,
-                         licenses=[{"license": {"id": "MIT"}}], properties=[{"name": "old-description", "value": description}]),
             AnalysisRevision(id="old-analysis", run_id="old-run", sequence=4, state=JobState.COMPLETED, data_as_of="2026-10-19", tool_version="legacy-test",
                              data_sources={"nvd": {"dataAsOf": "2026-10-19"}}, findings=findings,
                              policies=[{"id": "old-rule", "status": "warn", "description": description}], policy_state="completed", policy_version=9,
@@ -185,6 +187,7 @@ def test_existing_database_survives_real_startup_restart_and_new_administration(
                 assert artifact.read_bytes() == original
                 with sessions() as session:
                     assert session.get(SbomRun, "old-run").split_document is False
+                    assert session.get(RunComponent, "old-component").library_coordinate == "pkg:pypi/upgrade-example"
                     ldap = main._ldap_row_config(session.get(LdapSettings, "default"))
                     assert ldap.host == "directory.example.invalid" and ldap.bind_password == "fixture LDAP bind password"
                 client.cookies.set("koda_session", "legacy-reader-session")

@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from koda_tracker.db import Base, get_db
-from koda_tracker.library_api import library_key, package_coordinate, router
-from koda_tracker.models import AnalysisRevision, ApiToken, Environment, JobState, ProcessingState, Release, Role, RolePolicy, RunComponent, SbomRun, Service, User
+from koda_tracker.library_api import corrected_coordinate, library_key, package_coordinate, router
+from koda_tracker.models import AnalysisRevision, ApiToken, Environment, JobState, ProcessingState, Release, Role, RolePolicy, RunComponent, RunComponentCorrection, SbomRun, Service, User
+from koda_tracker.package_metadata import iso
 from koda_tracker.environment_admin_models import EnvironmentAdministrator
 from koda_tracker.security import current_principal
 from koda_tracker.project_catalog_models import NativeReanalysisPending
@@ -184,6 +185,7 @@ def test_findings_without_purl_include_actual_observed_name_as_review_evidence(c
     run=add_run(context,1,name="Friendly Display Name")
     component=context.db.scalar(select(RunComponent).where(RunComponent.run_id==run.id))
     component.purl=""
+    component.library_coordinate=package_coordinate("",name="Friendly Display Name")
     context.db.add(AnalysisRevision(run_id=run.id,sequence=1,state=JobState.COMPLETED,findings=[{"id":"CVE-2026-12345","component":"Friendly Display Name"}]))
     context.db.commit()
     coordinate=package_coordinate("",name="Friendly Display Name")
@@ -224,3 +226,86 @@ def test_preserve_old_findings_without_claiming_current_evaluation_after_scope_m
     assert finding["current"] is False and finding["analysisCurrent"] is False
     assert finding["evaluationState"]=="reanalysis_required"
     assert finding["id"]=="CVE-2026-12345"
+
+
+def _reference_list(context, q="", environmentId=None, ecosystem="", version="", page=1, size=20):
+    """The former per-row Python aggregation, kept as the oracle for the SQL version."""
+    latest = {}
+    for run, release in context.db.execute(select(SbomRun, Release).join(Release).order_by(SbomRun.created_at.desc(), SbomRun.id.desc())):
+        if run.state == ProcessingState.COMPLETED and run.archived_at is None and (not environmentId or release.environment_id == environmentId):
+            latest.setdefault((release.service_id, release.environment_id), run.id)
+    current = set(latest.values())
+    groups, ecosystems = {}, set()
+    rows = context.db.execute(select(RunComponent, SbomRun, Release, Environment).join(SbomRun, RunComponent.run_id == SbomRun.id)
+        .join(Release).join(Environment, Release.environment_id == Environment.id))
+    for component, run, release, environment in rows:
+        if environmentId and environment.id != environmentId or version and component.version != version:
+            continue
+        if q and not any(q.lower() in value.lower() for value in (component.name, component.purl, component.identity_key)):
+            continue
+        coordinate = package_coordinate(component.purl, component.component_type, component.group_name, component.name)
+        kind = coordinate[4:].split("/", 1)[0] if coordinate.startswith("pkg:") else "unidentified"
+        ecosystems.add(kind)
+        if ecosystem and ecosystem != kind:
+            continue
+        item = groups.setdefault(coordinate, {"key": library_key(coordinate), "coordinate": coordinate, "name": component.name, "ecosystem": kind,
+            "versions": set(), "services": set(), "environments": {}, "currentServices": set(), "currentEnvironments": set(),
+            "currentVersions": set(), "lastObservedAt": "", "observationCount": 0})
+        item["versions"].add(component.version)
+        item["services"].add(release.service_id)
+        item["environments"][environment.id] = environment.name
+        item["lastObservedAt"] = max(item["lastObservedAt"], iso(run.created_at) or "")
+        item["observationCount"] += 1
+        if run.id in current:
+            item["currentServices"].add(release.service_id)
+            item["currentEnvironments"].add(environment.id)
+            item["currentVersions"].add(component.version)
+    ordered = sorted(groups.values(), key=lambda item: (item["name"].casefold(), item["coordinate"]))
+    items = [{**item, "versions": sorted(item["versions"]), "serviceCount": len(item["services"]), "services": None,
+        "environments": [{"id": key, "name": value} for key, value in sorted(item["environments"].items())],
+        "currentServiceCount": len(item["currentServices"]), "currentEnvironmentCount": len(item["currentEnvironments"]),
+        "currentServices": None, "currentEnvironments": None, "currentVersions": sorted(item["currentVersions"])}
+        for item in ordered[(page - 1) * size:page * size]]
+    return {"items": items, "total": len(ordered), "ecosystems": sorted(ecosystems)}
+
+
+def test_sql_aggregation_matches_former_python_aggregation(context):
+    context.db.add_all([Service(id="billing",slug="billing",name="정산"),Release(id="release-qa",service_id="service",environment_id="qa",version="q1"),
+        Release(id="billing-prod",service_id="billing",environment_id="prod",version="b1")])
+    specs = [("release", False, [("alpha", "pkg:npm/alpha@1.0.0", "1.0.0"), ("beta-lib", "pkg:pypi/Beta_Lib@2.0", "2.0"), ("legacy", "", "9")]),
+             ("release", False, [("alpha", "pkg:npm/alpha@1.1.0", "1.1.0"), ("gamma", "pkg:maven/org.x/gamma@3", "3")]),
+             ("release-qa", False, [("alpha", "pkg:npm/alpha@1.0.0", "1.0.0"), ("beta-lib", "pkg:pypi/beta.lib@2.1", "2.1"), ("legacy", "", "9")]),
+             ("billing-prod", False, [("Zeta", "pkg:npm/zeta@1", "1"), ("alpha", "pkg:npm/alpha@1.1.0", "1.1.0")]),
+             ("release", True, [("delta", "pkg:npm/delta@4", "4")])]
+    for number, (release, archived, components) in enumerate(specs, 1):
+        context.db.add(SbomRun(id=f"run-{number}",release_id=release,round_number=number,state=ProcessingState.COMPLETED,analysis_state=JobState.COMPLETED,
+            original_filename="o.json",media_type="application/json",spec_version="1.6",sha256="a"*64,size_bytes=2,artifact_path="/o.json",normalized_bom={},
+            created_at=datetime(2026,10,1,tzinfo=UTC)+timedelta(days=number),archived_at=datetime(2026,10,29,tzinfo=UTC) if archived else None))
+        context.db.flush()
+        context.db.add_all([RunComponent(run_id=f"run-{number}",identity_key=f"{name}|{index}",name=name,version=version,purl=purl)
+            for index, (name, purl, version) in enumerate(components)])
+    context.db.commit()
+    for params in ({}, {"q": "alpha"}, {"q": "BETA"}, {"ecosystem": "pypi"}, {"ecosystem": "unidentified"}, {"version": "1.0.0"},
+                   {"environmentId": "qa"}, {"size": 2, "page": 2}):
+        response = context.client.get("/api/v1/libraries", params=params).json()
+        expected = _reference_list(context, **params)
+        assert response["items"] == expected["items"], params
+        assert response["total"] == expected["total"] and response["filters"]["ecosystems"] == expected["ecosystems"], params
+
+
+def test_inspector_corrections_replace_names_and_removed_components_leave_inventory(context):
+    run = add_run(context, 1, name="old-name")
+    add_run(context, 2, name="removed-lib")
+    renamed = context.db.scalar(select(RunComponent).where(RunComponent.run_id == run.id))
+    removed = context.db.scalar(select(RunComponent).where(RunComponent.run_id == "run-2"))
+    context.db.add_all([RunComponentCorrection(run_id=run.id, identity_key=renamed.identity_key, name="new-name", version="9.9", revision=1,
+            library_coordinate=corrected_coordinate(renamed.purl, renamed.component_type, renamed.group_name, "new-name")),
+        RunComponentCorrection(run_id="run-2", identity_key=removed.identity_key, revision=1, removed=True)])
+    context.db.commit()
+    page = context.client.get("/api/v1/libraries").json()
+    assert [(item["name"], item["coordinate"], item["versions"]) for item in page["items"]] == [("new-name", "pkg:npm/new-name", ["9.9"])]
+    assert context.client.get("/api/v1/libraries", params={"q": "old-name"}).json()["total"] == 0
+    assert context.client.get("/api/v1/libraries", params={"version": "9.9"}).json()["total"] == 1
+    assert detail(context, "pkg:npm/new-name")["historicalObservations"][0]["libraryVersion"] == "9.9"
+    for coordinate in ("pkg:npm/old-name", "pkg:npm/removed-lib"):
+        assert context.client.get("/api/v1/libraries/detail", params={"key": library_key(coordinate)}).status_code == 404

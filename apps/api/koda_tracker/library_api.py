@@ -14,11 +14,21 @@ from functools import lru_cache
 from urllib.parse import parse_qsl, quote, unquote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from .db import get_db
-from .models import AnalysisRevision, Environment, JobState, ProcessingState, Release, RunComponent, SbomRun, Service
+from .models import (
+    AnalysisRevision,
+    Environment,
+    JobState,
+    ProcessingState,
+    Release,
+    RunComponent,
+    RunComponentCorrection,
+    SbomRun,
+    Service,
+)
 from .package_metadata import iso
 from .project_catalog_models import NativeReanalysisPending
 from .security import environment_scope, require_permission
@@ -55,6 +65,38 @@ def package_coordinate(purl: str, component_type: str = "library", group: str = 
     return "coordinate:" + json.dumps([component_type.lower(), group.strip().lower(), name.strip().lower()], ensure_ascii=False, separators=(",", ":"))
 
 
+def corrected_coordinate(purl: str, component_type: str, group: str, name: str) -> str:
+    """Identity of a component whose name was corrected in the SBOM inspector."""
+    coordinate = package_coordinate(purl, component_type, group, name)
+    if coordinate.startswith("pkg:"):
+        head, tail = re.match(r"([^?#]*/)[^/?#]*(.*)", coordinate).groups()
+        coordinate = package_coordinate(head + quote(name.strip(), safe="") + tail)
+    return coordinate
+
+
+def ecosystem_of(coordinate: str) -> str:
+    return coordinate[4:].split("/", 1)[0] if coordinate.startswith("pkg:") else "unidentified"
+
+
+def backfill_library_coordinates(bind) -> None:
+    """Fill identities for rows stored before the columns existed (one pass at startup)."""
+    with Session(bind) as db:
+        while rows := db.execute(select(RunComponent.id, RunComponent.purl, RunComponent.component_type,
+                RunComponent.group_name, RunComponent.name).where(RunComponent.library_coordinate.is_(None)).limit(5000)).all():
+            values = []
+            for row in rows:
+                coordinate = package_coordinate(row.purl or "", row.component_type or "library", row.group_name or "", row.name or "")
+                values.append({"id": row.id, "library_coordinate": coordinate, "library_ecosystem": ecosystem_of(coordinate)})
+            db.execute(update(RunComponent), values)
+            db.commit()
+        correction = RunComponentCorrection
+        for item, purl, component_type, group in db.execute(select(correction, RunComponent.purl, RunComponent.component_type,
+                RunComponent.group_name).join(RunComponent, and_(RunComponent.run_id == correction.run_id,
+                RunComponent.identity_key == correction.identity_key)).where(correction.name.is_not(None), correction.library_coordinate.is_(None))):
+            item.library_coordinate = corrected_coordinate(purl, component_type, group, item.name)
+        db.commit()
+
+
 def library_key(coordinate: str) -> str:
     return base64.urlsafe_b64encode(coordinate.encode()).decode().rstrip("=")
 
@@ -87,33 +129,31 @@ def _latest_runs(db: Session, principal, environment_id: str | None = None) -> s
     return set(db.scalars(select(ranked.c.id).where(ranked.c.position == 1)))
 
 
-def _rows(db: Session, principal, *, environment_id: str | None = None, q: str = "", version: str = "", alternate_hints: tuple[str, ...] = ()):
-    query = select(
-        RunComponent.name, RunComponent.group_name, RunComponent.component_type, RunComponent.purl,
-        RunComponent.version, RunComponent.identity_status, RunComponent.bom_ref,
-        SbomRun.id.label("run_id"), SbomRun.created_at, SbomRun.round_number, SbomRun.state,
-        SbomRun.archived_at, Release.version.label("release_version"),
-        Service.id.label("service_id"), Service.name.label("service_name"),
-        Environment.id.label("environment_id"), Environment.name.label("environment_name"),
-    ).join(SbomRun, RunComponent.run_id == SbomRun.id).join(Release).join(Service).join(Environment).where(
-        environment_scope(principal, Release.environment_id)
-    )
+# SBOM inspector corrections win: removed components drop out and corrected
+# names/versions replace the original values, including the library identity.
+_EFFECTIVE_COORDINATE = func.coalesce(RunComponentCorrection.library_coordinate, RunComponent.library_coordinate)
+_EFFECTIVE_NAME = func.coalesce(RunComponentCorrection.name, RunComponent.name)
+_EFFECTIVE_VERSION = func.coalesce(RunComponentCorrection.version, RunComponent.version)
+
+
+def _scoped(columns, principal, *, environment_id: str | None = None, q: str = "", version: str = ""):
+    correction = RunComponentCorrection
+    query = select(*columns).select_from(RunComponent).join(SbomRun, RunComponent.run_id == SbomRun.id).join(
+        Release, SbomRun.release_id == Release.id).join(Service, Release.service_id == Service.id).join(
+        Environment, Release.environment_id == Environment.id).outerjoin(correction, and_(
+        correction.run_id == RunComponent.run_id, correction.identity_key == RunComponent.identity_key,
+    )).where(environment_scope(principal, Release.environment_id), correction.removed.is_not(True))
     if environment_id:
-        query = query.where(Environment.id == environment_id)
-    hints = {hint for hint in (q, *alternate_hints) if hint}
-    if hints:
-        conditions = []
-        for hint in hints:
-            pattern = "%" + hint.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            conditions.extend((RunComponent.name.ilike(pattern, escape="\\"), RunComponent.purl.ilike(pattern, escape="\\"), RunComponent.identity_key.ilike(pattern, escape="\\")))
-        query = query.where(or_(*conditions))
+        query = query.where(Release.environment_id == environment_id)
+    if q:
+        pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        query = query.where(or_(_EFFECTIVE_NAME.ilike(pattern, escape="\\"), _EFFECTIVE_COORDINATE.ilike(pattern, escape="\\"),
+            # The original PURL still names the old package after a name correction.
+            and_(correction.name.is_(None), or_(RunComponent.purl.ilike(pattern, escape="\\"),
+                RunComponent.identity_key.ilike(pattern, escape="\\")))))
     if version:
-        query = query.where(RunComponent.version == version)
-    return db.execute(query.execution_options(yield_per=1000)).mappings()
-
-
-def _ecosystem(coordinate: str) -> str:
-    return coordinate[4:].split("/", 1)[0] if coordinate.startswith("pkg:") else "unidentified"
+        query = query.where(_EFFECTIVE_VERSION == version)
+    return query
 
 
 def _observation(row, current: set[str]) -> dict:
@@ -136,38 +176,45 @@ def list_libraries(
     db: Session = Depends(get_db), _=Depends(require_permission("runs.view")),
 ):
     current = _latest_runs(db, _, environmentId)
-    groups: dict[str, dict] = {}
-    ecosystems: set[str] = set()
-    for row in _rows(db, _, environment_id=environmentId, q=q.strip(), version=version.strip()):
-        coordinate = package_coordinate(row["purl"], row["component_type"], row["group_name"], row["name"])
-        kind = _ecosystem(coordinate)
-        ecosystems.add(kind)
-        if ecosystem and ecosystem != kind:
-            continue
-        item = groups.get(coordinate)
-        if item is None:
-            item = groups[coordinate] = {"key": library_key(coordinate), "coordinate": coordinate,
-                "name": row["name"], "ecosystem": kind, "versions": set(), "services": set(), "environments": {},
-                "currentServices": set(), "currentEnvironments": set(), "currentVersions": set(), "lastObservedAt": "", "observationCount": 0}
-        item["versions"].add(row["version"])
-        item["services"].add(row["service_id"])
-        item["environments"][row["environment_id"]] = row["environment_name"]
-        item["lastObservedAt"] = max(item["lastObservedAt"], iso(row["created_at"]) or "")
-        item["observationCount"] += 1
-        if row["run_id"] in current:
-            item["currentServices"].add(row["service_id"])
-            item["currentEnvironments"].add(row["environment_id"])
-            item["currentVersions"].add(row["version"])
-    ordered = sorted(groups.values(), key=lambda item: (item["name"].casefold(), item["coordinate"]))
+    filters = {"environment_id": environmentId, "q": q.strip(), "version": version.strip()}
+    coordinate = _EFFECTIVE_COORDINATE.label("coordinate")
+    # ponytail: one grouped row per library is fetched and paged in Python (thousands of rows);
+    # move ORDER BY/LIMIT into SQL if the catalog reaches hundreds of thousands of libraries.
+    libraries = db.execute(_scoped([coordinate, func.min(_EFFECTIVE_NAME).label("name"), func.min(RunComponent.library_ecosystem).label("ecosystem"),
+        func.count().label("observations"), func.max(SbomRun.created_at).label("last_observed")], _, **filters)
+        .group_by(_EFFECTIVE_COORDINATE)).all()
+    ecosystems = sorted({row.ecosystem for row in libraries if row.ecosystem})
+    if ecosystem:
+        libraries = [row for row in libraries if row.ecosystem == ecosystem]
+    libraries.sort(key=lambda row: (row.name.casefold(), row.coordinate))
+    total, page_rows = len(libraries), libraries[(page - 1) * size:page * size]
+    groups = {row.coordinate: {"versions": set(), "services": set(), "environments": {}, "currentServices": set(),
+        "currentEnvironments": set(), "currentVersions": set()} for row in page_rows}
+    if groups:
+        detail = _scoped([coordinate, _EFFECTIVE_VERSION.label("version"), Release.service_id, Release.environment_id,
+            Environment.name.label("environment_name"), SbomRun.id.label("run_id")], _, **filters).where(
+            _EFFECTIVE_COORDINATE.in_(groups)).distinct()
+        for row in db.execute(detail):
+            item = groups[row.coordinate]
+            item["versions"].add(row.version)
+            item["services"].add(row.service_id)
+            item["environments"][row.environment_id] = row.environment_name
+            if row.run_id in current:
+                item["currentServices"].add(row.service_id)
+                item["currentEnvironments"].add(row.environment_id)
+                item["currentVersions"].add(row.version)
     items = []
-    for item in ordered[(page - 1) * size:page * size]:
-        items.append({**item, "versions": sorted(item["versions"]), "serviceCount": len(item["services"]),
-            "services": None, "environments": [{"id": key, "name": value} for key, value in sorted(item["environments"].items())],
+    for row in page_rows:
+        item = groups[row.coordinate]
+        items.append({"key": library_key(row.coordinate), "coordinate": row.coordinate, "name": row.name,
+            "ecosystem": row.ecosystem, "versions": sorted(item["versions"]), "serviceCount": len(item["services"]), "services": None,
+            "environments": [{"id": key, "name": value} for key, value in sorted(item["environments"].items())],
             "currentServiceCount": len(item["currentServices"]), "currentEnvironmentCount": len(item["currentEnvironments"]),
-            "currentServices": None, "currentEnvironments": None, "currentVersions": sorted(item["currentVersions"])})
-    return {"items": items, "total": len(ordered), "page": page, "size": size,
+            "currentServices": None, "currentEnvironments": None, "currentVersions": sorted(item["currentVersions"]),
+            "lastObservedAt": iso(row.last_observed) or "", "observationCount": row.observations})
+    return {"items": items, "total": total, "page": page, "size": size,
         "basis": "latest_completed_sbom_per_service_environment",
-        "filters": {"ecosystems": sorted(ecosystems), "environments": [{"id": value.id, "name": value.name} for value in db.scalars(select(Environment).order_by(Environment.sort_order, Environment.name))]}}
+        "filters": {"ecosystems": ecosystems, "environments": [{"id": value.id, "name": value.name} for value in db.scalars(select(Environment).order_by(Environment.sort_order, Environment.name))]}}
 
 
 def _global_complete(compositions) -> bool:
@@ -185,17 +232,16 @@ def library_detail(
 ):
     coordinate = _coordinate(key)
     current = _latest_runs(db, _, environmentId)
-    matches = []
-    # Narrow by package name before canonical comparison; no original SBOM JSON
-    # or analysis documents are materialized during package lookup.
     name_hint = unquote(coordinate.split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1]) if coordinate.startswith("pkg:") else json.loads(coordinate[len("coordinate:"):])[-1]
-    # PyPI treats runs of -, _ and . as equivalent. A literal canonical name
-    # would miss an original PURL such as Foo_Bar when its key is foo-bar.
-    lookup_hint = re.split(r"[-_.]+", name_hint)[0] if coordinate.startswith("pkg:pypi/") else name_hint
-    encoded_hint = coordinate.split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1] if coordinate.startswith("pkg:") else ""
-    for row in _rows(db, _, environment_id=environmentId, q=lookup_hint, alternate_hints=(encoded_hint,)):
-        if package_coordinate(row["purl"], row["component_type"], row["group_name"], row["name"]) == coordinate:
-            matches.append(_observation(row, current))
+    correction = RunComponentCorrection
+    rows = db.execute(_scoped([_EFFECTIVE_NAME.label("name"), RunComponent.purl, _EFFECTIVE_VERSION.label("version"),
+        RunComponent.identity_status, RunComponent.bom_ref, SbomRun.id.label("run_id"), SbomRun.created_at, SbomRun.round_number,
+        SbomRun.state, SbomRun.archived_at, Release.version.label("release_version"), Service.id.label("service_id"),
+        Service.name.label("service_name"), Environment.id.label("environment_id"), Environment.name.label("environment_name"),
+    ], _, environment_id=environmentId).where(or_(  # spelled out so the coordinate index serves uncorrected rows
+        and_(correction.library_coordinate.is_(None), RunComponent.library_coordinate == coordinate),
+        correction.library_coordinate == coordinate)).execution_options(yield_per=1000)).mappings()
+    matches = [_observation(row, current) for row in rows]
     if not matches:
         raise HTTPException(404, "라이브러리 관측 기록을 찾을 수 없습니다")
     matches.sort(key=lambda item: (item["at"], item["runId"], item["libraryVersion"]), reverse=True)
@@ -206,7 +252,6 @@ def library_detail(
         by_run[item["runId"]].add(item["libraryVersion"])
         names_by_run[item["runId"]].add(item["name"])
         scopes.add((item["service"]["id"], item["environment"]["id"]))
-    from sqlalchemy import and_
     run_query = select(SbomRun.id, SbomRun.created_at, SbomRun.state, SbomRun.archived_at,
         SbomRun.round_number, SbomRun.normalized_bom["compositions"].label("compositions"),
         Release.version.label("release_version"), Service.id.label("service_id"), Service.name.label("service_name"),
@@ -272,7 +317,7 @@ def library_detail(
         if related_limit_reached:
             break
     return {"key": key, "coordinate": coordinate, "name": matches[0]["name"],
-        "ecosystem": _ecosystem(coordinate), "observations": [item for item in matches if item["current"]],
+        "ecosystem": ecosystem_of(coordinate), "observations": [item for item in matches if item["current"]],
         "observationsTotal": len(matches), "historicalObservations": matches[(page - 1) * size:page * size],
         "history": {"items": events[(page - 1) * size:page * size], "total": len(events), "page": page, "size": size},
         "vulnerabilities": related, "vulnerabilitiesTruncated": related_truncated,

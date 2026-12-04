@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, defer, selectinload
 
 from .db import get_db
 from .environment_admin_models import EnvironmentAdministrator
+from .library_api import corrected_coordinate
 from .models import ApiToken, Environment, Job, JobState, ProcessingState, Release, Role, RolePolicy, RunComponent, RunComponentCorrection, RunManualComponent, SbomRun, Service, User
 from .project_catalog_models import NativeProject, NativeReanalysisPending, ProjectRunLink
 from .security import DEFAULT_ROLE_PERMISSIONS, current_principal, require_csrf, require_run_scope
@@ -353,6 +354,9 @@ def correct_component(run_id: str, component_id: str, body: ComponentCorrectionR
             correction = RunComponentCorrection(run_id=run.id, identity_key=component.identity_key)
             db.add(correction)
         correction.name, correction.version, correction.removed = next_name, next_version, removed
+        if isinstance(component, RunComponent):
+            correction.library_coordinate = None if next_name is None else corrected_coordinate(
+                component.purl, component.component_type, component.group_name, next_name)
         correction.revision = revision = revision + 1
         audit(db, user.username, action, "sbom_run", run.id, {
             "identityKey": component.identity_key,

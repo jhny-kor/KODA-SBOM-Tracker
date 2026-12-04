@@ -353,6 +353,7 @@ def test_component_correction_preserves_original_and_audits_optimistic_edits(set
         "example corrected", "2.0", "example", "1"
     )
     assert db.get(RunComponent, "component").version == "1"
+    assert db.get(RunComponentCorrection, ("run", "coord:library::example")).library_coordinate == 'coordinate:["library","","example corrected"]'
     assert db.get(SbomRun, "run").normalized_bom["components"][0]["version"] == "1"
     assert db.get(AnalysisRevision, "analysis").findings == [{"id": "CVE-EXAMPLE"}]
     login(client, "other")
@@ -361,7 +362,7 @@ def test_component_correction_preserves_original_and_audits_optimistic_edits(set
     reset = client.patch(f"{url}/component", json={"name": None, "version": None, "expectedRevision": 1}, headers=headers)
     assert reset.json() == {"name": "example", "version": "1", "correctionRevision": 2}
     correction = db.get(RunComponentCorrection, ("run", "coord:library::example"))
-    assert correction.name is None and correction.version is None
+    assert correction.name is None and correction.version is None and correction.library_coordinate is None
     assert db.scalar(select(func.count()).select_from(AuditEvent).where(AuditEvent.action == "sbom.component.correct")) == 2
 
 

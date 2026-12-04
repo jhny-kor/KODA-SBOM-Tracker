@@ -40,7 +40,7 @@ from .compatibility_sources import MAX_ARCHIVE_BYTES as MAX_COMPATIBILITY_ARCHIV
 from .config import get_settings, session_cookie_name
 from .comparison import compare_components, compare_records
 from .db import Base, SessionLocal, engine, ensure_component_search_support, ensure_environment_active_column, ensure_ldap_subject_attribute_column, ensure_native_policy_columns, ensure_postgres_manager_enum, ensure_sbom_media_type_column, ensure_sbom_size_bytes_column, ensure_sbom_source_metadata_column, ensure_user_approval_state_column, ensure_user_identity_columns, get_db
-from .db import ensure_component_correction_removal_column, ensure_sbom_split_document_column
+from .db import ensure_component_correction_removal_column, ensure_library_coordinate_columns, ensure_sbom_split_document_column
 from .large_sbom import CYCLONEDX_JSON, LARGE_DOCUMENT_THRESHOLD, LargeSbom, stage_large_sbom
 from .models import (
     AnalysisRevision,
@@ -115,6 +115,7 @@ from .offline_intelligence_api import router as offline_intelligence_router
 from .quality_api import router as quality_router
 from .ci_gate import router as ci_gate_router
 from .environment_admin_api import router as environment_admin_router
+from .library_api import backfill_library_coordinates
 from .library_api import router as library_router
 from .cve_catalog_api import router as cve_catalog_router
 from .vulnerability import active_bundle, cvss_score, finding_counts, project_cve_findings, scan_bundle_releases, vulnerable_component_count
@@ -379,6 +380,8 @@ async def lifespan(_: FastAPI):
     ensure_sbom_size_bytes_column(engine)
     ensure_sbom_split_document_column(engine)
     ensure_component_correction_removal_column(engine)
+    ensure_library_coordinate_columns(engine)
+    backfill_library_coordinates(engine)
     ensure_native_policy_columns(engine)
     # v1 uses create_all for a fresh install, but keep the one additive field
     # introduced by the vulnerability-data lifecycle backward compatible with

@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     String,
@@ -192,6 +193,20 @@ class SbomRun(Base):
     analyses: Mapped[list["AnalysisRevision"]] = relationship(cascade="all, delete-orphan")
 
 
+def _library_coordinate(context) -> str:
+    from .library_api import package_coordinate
+
+    values = context.get_current_parameters()
+    return package_coordinate(values.get("purl") or "", values.get("component_type") or "library",
+        values.get("group_name") or "", values.get("name") or "")
+
+
+def _library_ecosystem(context) -> str:
+    from .library_api import ecosystem_of
+
+    return ecosystem_of(_library_coordinate(context))
+
+
 class RunComponent(Base):
     __tablename__ = "run_components"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -208,6 +223,10 @@ class RunComponent(Base):
     sha256: Mapped[str] = mapped_column(String(64), default="")
     licenses: Mapped[list] = mapped_column(JSON, default=list)
     properties: Mapped[list] = mapped_column(JSON, default=list)
+    # Version-less package identity, stored so the library inventory groups in SQL.
+    library_coordinate: Mapped[str | None] = mapped_column(Text, nullable=True, default=_library_coordinate)
+    library_ecosystem: Mapped[str | None] = mapped_column(String(64), nullable=True, default=_library_ecosystem)
+    __table_args__ = (Index("ix_run_components_library_coordinate", "library_coordinate", postgresql_using="hash"),)
 
 
 class RunManualComponent(Base):
@@ -233,6 +252,8 @@ class RunComponentCorrection(Base):
     version: Mapped[str | None] = mapped_column(String(255), nullable=True)
     revision: Mapped[int] = mapped_column(Integer)
     removed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Library identity after a name correction; NULL keeps the component's own coordinate.
+    library_coordinate: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class SbomDocumentRecord(Base):

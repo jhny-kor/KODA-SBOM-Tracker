@@ -1,6 +1,6 @@
 import { DetailPagination } from "./DetailPagination";
 import { ResizableTable } from "./ResizableTable";
-import { useDeferredValue, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { demoMode, standaloneMode } from "./api";
 import { formatSeoulDateTime } from "./format";
 import { Icon } from "./icons";
@@ -29,7 +29,12 @@ export default function LibrariesPage({ onOpenRun, initialQuery = "" }: {
         setQuery(initialQuery);
         setPage(1);
     }
-    const deferredQuery = useDeferredValue(query.trim()), deferredVersion = useDeferredValue(version.trim());
+    // Typing waits 300ms before querying so each keystroke does not start a library scan.
+    const [[deferredQuery, deferredVersion], setSearch] = useState([initialQuery.trim(), ""]);
+    useEffect(() => {
+        const timer = setTimeout(() => setSearch([query.trim(), version.trim()]), 300);
+        return () => clearTimeout(timer);
+    }, [query, version]);
     const listKey = JSON.stringify([deferredQuery, deferredVersion, environment, ecosystem, page, pageSize]);
     const detailKey = JSON.stringify([selected, environment, historyPage]);
     const listState = listLoad.key !== listKey ? "loading" : listLoad.error ? "error" : "ready";
