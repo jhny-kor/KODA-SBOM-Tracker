@@ -190,7 +190,8 @@ def _analyze_offline(db: Session, run: SbomRun) -> AnalysisRevision:
     decisions = approved_for_run(db, run)
     revision.findings = [{**finding, **({"vex": {**review_dict(decisions[identity(finding)]), "suppressed": decisions[identity(finding)].state in SUPPRESS_STATES}} if identity(finding) in decisions else {})} for finding in findings]
     evaluate_revision(db, run, revision)
-    if getattr(run, "split_document", False):
+    # Store the count once so run lists never reload the whole SBOM to recount.
+    if (isinstance(run, SbomRun) and revision.state == JobState.COMPLETED) or getattr(run, "split_document", False):
         revision.metrics = {
             **(revision.metrics or {}),
             "registeredVulnerableComponentCount": vulnerable_component_count(

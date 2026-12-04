@@ -173,6 +173,21 @@ def test_grype_failure_does_not_claim_policy_pass(db, tmp_path, monkeypatch):
     assert run.state == ProcessingState.FAILED
 
 
+def test_regular_analysis_stores_registered_vulnerable_component_count(db, tmp_path, monkeypatch):
+    run = make_run(db, tmp_path, [
+        {"bom-ref": "demo", "name": "demo", "version": "1.0", "purl": "pkg:pypi/demo@1.0"},
+        {"bom-ref": "clean", "name": "clean", "version": "1.0", "purl": "pkg:pypi/clean@1.0"},
+    ])
+    match = {"vulnerability": {"id": "CVE-2026-12345", "severity": "High"},
+             "artifact": {"name": "demo", "version": "1.0", "purl": "pkg:pypi/demo@1.0"}}
+    monkeypatch.setattr(services, "load_context", lambda _: VulnerabilityContext(None, {}, {}, {}, {}))
+    monkeypatch.setattr(services.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=0, stdout=json.dumps({"matches": [match]}), stderr=""))
+    revision = services.analyze_offline(db, run)
+    assert not run.split_document
+    assert revision.metrics["registeredVulnerableComponentCount"] == 1
+
+
 def test_invalid_stored_policy_is_explicit_partial_failure(db, tmp_path, monkeypatch):
     run = make_run(db, tmp_path)
     db.add(SbomPolicyRevision(version=1, document={"rules": [rule("severity", ["invalid"])]}, created_by="test"))
