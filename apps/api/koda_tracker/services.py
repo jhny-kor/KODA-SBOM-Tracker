@@ -34,7 +34,7 @@ from .sbom_nis import NIS_SBOM_MEDIA_TYPE
 from .sbom_workbook import WORKBOOK_MEDIA_TYPE
 from .policies import evaluate_revision
 from .quality import evaluate_quality, revision_payload as quality_payload
-from .vulnerability import active_bundle, load_context, normalize_finding, project_cve_findings, vulnerable_component_count
+from .vulnerability import active_bundle, finding_counts, load_context, normalize_finding, project_cve_findings, vulnerable_component_count
 from .cpe_analysis import enrich_cpe_findings
 
 
@@ -190,16 +190,16 @@ def _analyze_offline(db: Session, run: SbomRun) -> AnalysisRevision:
     decisions = approved_for_run(db, run)
     revision.findings = [{**finding, **({"vex": {**review_dict(decisions[identity(finding)]), "suppressed": decisions[identity(finding)].state in SUPPRESS_STATES}} if identity(finding) in decisions else {})} for finding in findings]
     evaluate_revision(db, run, revision)
-    # Store the count once so run lists never reload the whole SBOM to recount.
-    if (isinstance(run, SbomRun) and revision.state == JobState.COMPLETED) or getattr(run, "split_document", False):
-        revision.metrics = {
-            **(revision.metrics or {}),
-            "registeredVulnerableComponentCount": vulnerable_component_count(
-                run.normalized_bom, project_cve_findings(revision.findings)
-            ),
-        }
     from .workflows import apply_vex_reviews, notify_analysis
     apply_vex_reviews(db, run, revision)
+    # Store run-list counts once so lists never reload findings or the SBOM.
+    if (isinstance(run, SbomRun) and revision.state == JobState.COMPLETED) or getattr(run, "split_document", False):
+        projected = project_cve_findings(revision.findings)
+        revision.metrics = {
+            **(revision.metrics or {}),
+            "registeredVulnerableComponentCount": vulnerable_component_count(run.normalized_bom, projected),
+            "runListCounts": finding_counts(projected),
+        }
     notify_analysis(db, run, revision)
     _derive_state(run, revision)
     db.flush()

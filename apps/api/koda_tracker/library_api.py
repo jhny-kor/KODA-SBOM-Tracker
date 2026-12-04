@@ -10,6 +10,7 @@ import base64
 import json
 import re
 from collections import defaultdict
+from functools import lru_cache
 from urllib.parse import parse_qsl, quote, unquote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -27,6 +28,8 @@ RELATED_RUN_LIMIT = 1000
 RELATED_RECORD_LIMIT = 200
 
 
+# ponytail: pure string transform; one entry per distinct component identity.
+@lru_cache(maxsize=65536)
 def package_coordinate(purl: str, component_type: str = "library", group: str = "", name: str = "") -> str:
     """Remove only a PURL version, retaining distro, architecture and subpath."""
     if purl.startswith("pkg:"):
@@ -141,9 +144,11 @@ def list_libraries(
         ecosystems.add(kind)
         if ecosystem and ecosystem != kind:
             continue
-        item = groups.setdefault(coordinate, {"key": library_key(coordinate), "coordinate": coordinate,
-            "name": row["name"], "ecosystem": kind, "versions": set(), "services": set(), "environments": {},
-            "currentServices": set(), "currentEnvironments": set(), "currentVersions": set(), "lastObservedAt": "", "observationCount": 0})
+        item = groups.get(coordinate)
+        if item is None:
+            item = groups[coordinate] = {"key": library_key(coordinate), "coordinate": coordinate,
+                "name": row["name"], "ecosystem": kind, "versions": set(), "services": set(), "environments": {},
+                "currentServices": set(), "currentEnvironments": set(), "currentVersions": set(), "lastObservedAt": "", "observationCount": 0}
         item["versions"].add(row["version"])
         item["services"].add(row["service_id"])
         item["environments"][row["environment_id"]] = row["environment_name"]

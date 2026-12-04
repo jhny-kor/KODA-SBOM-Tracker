@@ -266,7 +266,7 @@ def test_cve_projection_counts_dates_and_comparison_stay_consistent() -> None:
             run_ids.append(response.json()["runId"])
 
         base_findings = [
-            {"canonicalId": "CVE-2026-99999", "aliases": ["CVE-2026-00001"], "component": "alpha", "severity": "HIGH", "nvdCvss": {"cvssV31": {"baseScore": 8.8}}, "kev": True, "fixedIn": ["1.2.0", "1.3.0"]},
+            {"canonicalId": "CVE-2026-99999", "aliases": ["CVE-2026-00001"], "component": "alpha", "severity": "HIGH", "nvdCvss": {"cvssV31": {"baseScore": 8.8}}, "kev": True, "fixedIn": ["1.2.0", "1.3.0"], "nvdDescription": "long NVD text"},
             {"id": "GHSA-abcd-1234-efgh", "aliases": ["CVE-2026-10002"], "component": "alpha", "severity": "MEDIUM"},
             {"id": "GHSA-only-1234-abcd", "component": "ignored", "severity": "LOW"},
         ]
@@ -295,6 +295,14 @@ def test_cve_projection_counts_dates_and_comparison_stay_consistent() -> None:
 
         assert listed["items"][0]["vulnerabilityCount"] == detail["vulnerabilityCount"] == detail["analyses"][0]["findingCount"] == findings["total"] == 2
         assert listed["items"][0]["vulnerableComponentCount"] == detail["vulnerableComponentCount"] == 1
+        # Stored analysis counts are used as-is; the list does not reread findings.
+        with SessionLocal() as db:
+            revision = db.scalar(select(AnalysisRevision).where(AnalysisRevision.run_id == run_ids[0]))
+            revision.metrics = {"runListCounts": {"vulnerabilityCount": 7, "severityCounts": {"high": 7}, "kevCount": 3},
+                                "registeredVulnerableComponentCount": 5}
+            db.commit()
+        stored = client.get("/api/v1/sbom-runs", params={"q": run_ids[0]}, headers=headers).json()["items"][0]
+        assert (stored["vulnerabilityCount"], stored["severityCounts"], stored["kevCount"], stored["vulnerableComponentCount"]) == (7, {"high": 7}, 3, 5)
         assert detail["cveDataAsOf"] == detail["analyses"][0]["cveDataAsOf"] == "2026-08-27"
         assert findings["items"][0]["canonicalId"] == "CVE-2026-99999"
         assert findings["items"][0]["cvssScore"] == 8.8
@@ -303,6 +311,9 @@ def test_cve_projection_counts_dates_and_comparison_stay_consistent() -> None:
         assert comparison["summary"]["vulnerabilitiesRemoved"] == 1
         assert comparison["base"]["cveDataAsOf"] == "2026-08-27"
         assert comparison["target"]["cveDataAsOf"] == "2026-08-21"
+        changed = next(row for row in comparison["vulnerabilities"] if row["change"] == "changed")
+        assert changed["base"]["canonicalId"] == "CVE-2026-99999" and "nvdDescription" not in changed["base"]
+        assert findings["items"][0]["nvdDescription"] == "long NVD text"
         with SessionLocal() as db:
             assert len(db.scalar(select(AnalysisRevision).where(AnalysisRevision.run_id == run_ids[0])).findings) == 3
 

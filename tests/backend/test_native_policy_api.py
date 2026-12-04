@@ -125,7 +125,11 @@ def test_native_upload_analysis_metrics_policy_version_and_reanalysis(admin, mon
     assert client.get(f"/api/v1/sbom-runs/{run_id}/policy-violations", params={"analysisId": "other-run-analysis"}).status_code == 404
     listed = client.get("/api/v1/sbom-runs", params={"service_id": service.json()["id"]}).json()["items"][0]
     assert "policyViolations" not in listed and "policySnapshot" not in listed
-    assert result["analyses"][0]["policySnapshot"] == first_snapshot
+    assert "policySnapshot" not in result["analyses"][0]
+    assert result["policySnapshot"] == first_snapshot
+    evidence = client.get(f"/api/v1/sbom-runs/{run_id}/analyses/{first_id}/policy-snapshot").json()
+    assert evidence["policySnapshot"] == first_snapshot
+    assert client.get(f"/api/v1/sbom-runs/{run_id}/analyses/other-run-analysis/policy-snapshot").status_code == 404
     changed = client.put("/api/v1/sbom-policies", json={"expectedVersion": configured["version"], "rules": [{**rule, "enabled": False}], "exceptions": []}, headers=headers)
     assert changed.status_code == 200
     assert client.post(f"/api/v1/sbom-runs/{run_id}/analyses", headers=headers).status_code == 202

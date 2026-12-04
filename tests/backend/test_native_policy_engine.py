@@ -186,6 +186,7 @@ def test_regular_analysis_stores_registered_vulnerable_component_count(db, tmp_p
     revision = services.analyze_offline(db, run)
     assert not run.split_document
     assert revision.metrics["registeredVulnerableComponentCount"] == 1
+    assert revision.metrics["runListCounts"] == {"vulnerabilityCount": 1, "severityCounts": {"high": 1}, "kevCount": 0}
 
 
 def test_invalid_stored_policy_is_explicit_partial_failure(db, tmp_path, monkeypatch):

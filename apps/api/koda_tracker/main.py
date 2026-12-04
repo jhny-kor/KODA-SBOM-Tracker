@@ -117,7 +117,7 @@ from .ci_gate import router as ci_gate_router
 from .environment_admin_api import router as environment_admin_router
 from .library_api import router as library_router
 from .cve_catalog_api import router as cve_catalog_router
-from .vulnerability import active_bundle, cvss_score, project_cve_findings, scan_bundle_releases, vulnerable_component_count
+from .vulnerability import active_bundle, cvss_score, finding_counts, project_cve_findings, scan_bundle_releases, vulnerable_component_count
 from .ldap_auth import LdapConfig, LdapConfigurationError, LdapInvalidCredentials, LdapUnavailable, authenticate_user
 
 
@@ -2200,13 +2200,17 @@ def _run_payload(
 ) -> dict:
     revisions = item.analyses if analysis_revisions is None else analysis_revisions
     latest = max(revisions, key=lambda analysis: analysis.sequence, default=None)
-    findings = project_cve_findings(latest.findings if latest else [])
-    severity_counts: dict[str, int] = defaultdict(int)
-    for finding in findings:
-        severity = str(finding.get("severity") or "unknown").lower()
-        severity_counts[severity if severity in {"critical", "high", "medium", "low", "info"} else "unknown"] += 1
-    matched_components = (latest.metrics or {}).get("registeredVulnerableComponentCount") if latest else None
+    metrics = (latest.metrics or {}) if latest else {}
+    # Analyses store these counts; only older ones load findings/SBOM to recount.
+    findings = None
+    counts = metrics.get("runListCounts")
+    if not isinstance(counts, dict):
+        findings = project_cve_findings(latest.findings if latest else [])
+        counts = finding_counts(findings)
+    matched_components = metrics.get("registeredVulnerableComponentCount")
     if not isinstance(matched_components, int):
+        if findings is None:
+            findings = project_cve_findings(latest.findings if latest else [])
         matched_components = vulnerable_component_count(item.normalized_bom, findings) if findings else 0
     return {
         "id": item.id,
@@ -2234,10 +2238,10 @@ def _run_payload(
         "note": item.note,
         "componentCount": component_count if component_count is not None else len(item.components),
         "componentTypeCounts": component_type_counts or {},
-        "vulnerabilityCount": len(findings),
+        "vulnerabilityCount": counts["vulnerabilityCount"],
         "vulnerableComponentCount": matched_components,
-        "severityCounts": dict(severity_counts),
-        "kevCount": sum(1 for finding in findings if finding.get("kev") is True),
+        "severityCounts": counts["severityCounts"],
+        "kevCount": counts["kevCount"],
         "policyViolationCount": _policy_count(latest),
         "dataAsOf": latest.data_as_of if latest else None,
         "cveDataAsOf": _cve_data_as_of(latest),
@@ -2336,7 +2340,7 @@ def list_runs(
         for revision in db.scalars(
             select(AnalysisRevision)
             .join(latest, (AnalysisRevision.run_id == latest.c.run_id) & (AnalysisRevision.sequence == latest.c.sequence))
-            .options(defer(AnalysisRevision.policies), defer(AnalysisRevision.policy_snapshot))
+            .options(defer(AnalysisRevision.policies), defer(AnalysisRevision.policy_snapshot), defer(AnalysisRevision.findings))
         ):
             revisions[revision.run_id] = [revision]
     native_pending_ids = set(db.scalars(select(NativeReanalysisPending.run_id).where(NativeReanalysisPending.run_id.in_(run_ids)))) if run_ids else set()
@@ -2427,8 +2431,10 @@ def get_run(
         findings = project_cve_findings(analysis.findings)
         affected_count = None
         if analysis.state == JobState.COMPLETED:
+            stored = (analysis.metrics or {}).get("registeredVulnerableComponentCount")
             affected_count = (
                 payload["vulnerableComponentCount"] if analysis.id == latest_id
+                else stored if isinstance(stored, int)
                 else vulnerable_component_count(item.normalized_bom, findings)
             )
         analyses.append({
@@ -2442,11 +2448,27 @@ def get_run(
             "findingCount": len(findings),
             "vulnerableComponentCount": affected_count,
             "policyCount": _policy_count(analysis),
-            **_native_policy_result(analysis, include_evidence=True),
+            # Each snapshot repeats the whole policy document; the latest one is
+            # at the top level and older ones come from the policy-snapshot route.
+            **_native_policy_result(analysis),
             "error": analysis.error,
         })
     payload["analyses"] = analyses
     return payload
+
+
+@app.get("/api/v1/sbom-runs/{run_id}/analyses/{analysis_id}/policy-snapshot")
+def get_analysis_policy_snapshot(
+    run_id: str,
+    analysis_id: str,
+    db: Session = Depends(get_db),
+    _=Depends(require_permission("runs.view")),
+) -> dict:
+    _load_run(db, run_id)
+    analysis = db.scalar(select(AnalysisRevision).where(AnalysisRevision.run_id == run_id, AnalysisRevision.id == analysis_id))
+    if analysis is None:
+        raise HTTPException(404, "이 회차의 분석 리비전을 찾을 수 없습니다")
+    return {"analysisId": analysis.id, "policyVersion": analysis.policy_version, "policySnapshot": analysis.policy_snapshot or {}}
 
 
 def _inspector_component_payload(
@@ -2753,6 +2775,19 @@ def get_job(job_id: str, db: Session = Depends(get_db), principal=Depends(requir
     return {"id": job.id, "kind": job.kind, "runId": job.run_id, "state": job.state, "attempts": job.attempts, "error": job.error}
 
 
+# Long NVD/EPSS evidence made up most of a comparison response; the findings
+# route still serves it in full. Stripped after diffing, so "changed" is unaffected.
+_COMPARISON_OMITTED_FINDING_FIELDS = frozenset({"nvdDescription", "nvdReferences", "nvdWeaknesses", "offlineReference", "epssEvidence"})
+
+
+def _without_finding_evidence(changes: list[dict]) -> list[dict]:
+    for row in changes:
+        for side in ("record", "base", "target"):
+            if isinstance(row.get(side), dict):
+                row[side] = {key: value for key, value in row[side].items() if key not in _COMPARISON_OMITTED_FINDING_FIELDS}
+    return changes
+
+
 @app.get("/api/v1/comparisons")
 def compare_runs(
     base_run_id: str = Query(alias="baseRunId"),
@@ -2778,11 +2813,11 @@ def compare_runs(
     if any(((value.data_sources or {}).get("vulnerabilityDataStatus") or {}).get("status") == "unavailable" for value in (base_analysis, target_analysis)):
         raise HTTPException(409, "취약점 데이터가 없어 실패한 분석은 취약점 제거로 비교할 수 없습니다. 보존된 완료 리비전을 선택하십시오")
     component_changes = compare_components(base.components, target.components)
-    finding_changes = compare_records(
+    finding_changes = _without_finding_evidence(compare_records(
         project_cve_findings(base_analysis.findings if base_analysis else []),
         project_cve_findings(target_analysis.findings if target_analysis else []),
         keys=("canonicalId", "component"),
-    )
+    ))
     policy_changes = compare_records(
         base_analysis.policies if base_analysis else [],
         target_analysis.policies if target_analysis else [],

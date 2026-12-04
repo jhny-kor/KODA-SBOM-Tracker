@@ -1625,21 +1625,14 @@ export default function App() {
   useEffect(() => {
     if (demoMode || !authenticated || !canLoadRuns || (page !== "dashboard" && page !== "compare")) return;
     const request = new AbortController();
-    const firstPageSize = page === "dashboard" ? 24 : 100;
     async function loadRuns() {
       try {
-        const first = await fetchRuns({ size: firstPageSize }, request.signal);
+        // Run lists read stored counts, so one 100-run page is cheap enough.
+        const recent = await fetchRuns({ size: 100 }, request.signal);
         if (request.signal.aborted) return;
-        const hasMore = first.total > firstPageSize;
-        setRuns(first.items);
-        setRecentRunsOnly(hasMore);
+        setRuns(recent.items);
+        setRecentRunsOnly(recent.total > recent.items.length);
         setRunsLoaded(true);
-        if (page === "dashboard" && hasMore) {
-          const history = await fetchRuns({ size: 100 }, request.signal);
-          if (request.signal.aborted) return;
-          setRuns(history.items);
-          setRecentRunsOnly(history.total > history.items.length);
-        }
       } catch (error) {
         if (request.signal.aborted) return;
         setLoadError(error instanceof Error ? error.message : "회차를 불러오지 못했습니다.");

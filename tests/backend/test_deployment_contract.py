@@ -27,6 +27,8 @@ def test_retired_analysis_is_absent_from_linux_readiness() -> None:
     assert "client_max_body_size 5122m;" in gateway
     assert "limit_conn sbom_upload_conn 2;" in gateway
     assert "gzip on;" in gateway and "gzip_min_length 1024;" in gateway
+    web = (ROOT / "apps/web/nginx.conf").read_text()
+    assert 'max-age=31536000, immutable' in web and 'Cache-Control "no-cache"' in web
     assert "UPLOAD_MAX_BYTES=5368709120" in (ROOT / ".env.example").read_text()
     assert '${PUBLIC_HTTP_BIND:-127.0.0.1}:${PUBLIC_HTTP_PORT:-8088}:8080' in compose
     assert "TRACKER_PUBLIC_BIND: ${PUBLIC_HTTP_BIND:-127.0.0.1}" in compose
