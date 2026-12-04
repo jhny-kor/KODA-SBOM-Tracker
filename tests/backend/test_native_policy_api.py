@@ -126,7 +126,7 @@ def test_native_upload_analysis_metrics_policy_version_and_reanalysis(admin, mon
     listed = client.get("/api/v1/sbom-runs", params={"service_id": service.json()["id"]}).json()["items"][0]
     assert "policyViolations" not in listed and "policySnapshot" not in listed
     assert "policySnapshot" not in result["analyses"][0]
-    assert result["policySnapshot"] == first_snapshot
+    assert "policySnapshot" not in result
     evidence = client.get(f"/api/v1/sbom-runs/{run_id}/analyses/{first_id}/policy-snapshot").json()
     assert evidence["policySnapshot"] == first_snapshot
     assert client.get(f"/api/v1/sbom-runs/{run_id}/analyses/other-run-analysis/policy-snapshot").status_code == 404

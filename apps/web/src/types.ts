@@ -46,7 +46,6 @@ export interface NativePolicyFields {
   policyError?: string | null;
   policyViolations?: Record<string, unknown>[];
   analysisMetrics?: Record<string, unknown>;
-  policySnapshot?: Record<string, unknown>;
 }
 
 export interface SbomRun extends NativePolicyFields {

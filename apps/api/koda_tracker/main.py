@@ -2161,7 +2161,7 @@ async def upload_sbom(
         staged_path.unlink(missing_ok=True)
 
 
-def _native_policy_result(analysis: AnalysisRevision | None, *, include_evidence: bool = False) -> dict:
+def _native_policy_result(analysis: AnalysisRevision | None) -> dict:
     state = analysis.policy_state if analysis else "not_evaluated"
     status = state
     if state == "completed":
@@ -2177,8 +2177,6 @@ def _native_policy_result(analysis: AnalysisRevision | None, *, include_evidence
         "policyError": analysis.policy_error if analysis else None,
         "analysisMetrics": (analysis.metrics or {}) if analysis else {},
     }
-    if include_evidence:
-        payload["policySnapshot"] = (analysis.policy_snapshot or {}) if analysis else {}
     return payload
 
 
@@ -2390,7 +2388,8 @@ def _load_run(
     if include_components:
         options.append(selectinload(SbomRun.components))
     if include_analyses:
-        analyses = selectinload(SbomRun.analyses)
+        # Policy snapshots (whole policy documents) load only when accessed.
+        analyses = selectinload(SbomRun.analyses).defer(AnalysisRevision.policy_snapshot)
         if not include_policy_records:
             analyses = analyses.defer(AnalysisRevision.policies)
         options.append(analyses)
@@ -2417,7 +2416,7 @@ def get_run(
     component_count = db.scalar(
         select(func.count()).select_from(RunComponent).where(RunComponent.run_id == run_id)
     ) or 0
-    payload = {**_run_payload(item, component_count=component_count, native_reanalysis_pending=bool(db.scalar(select(NativeReanalysisPending.run_id).where(NativeReanalysisPending.run_id == run_id).limit(1)))), **_native_policy_result(max(item.analyses, key=lambda value: value.sequence, default=None), include_evidence=True)}
+    payload = {**_run_payload(item, component_count=component_count, native_reanalysis_pending=bool(db.scalar(select(NativeReanalysisPending.run_id).where(NativeReanalysisPending.run_id == run_id).limit(1)))), **_native_policy_result(max(item.analyses, key=lambda value: value.sequence, default=None))}
     coverage, _ = coverage_for_bom(item.normalized_bom or {})
     payload.update(coverage)
     payload["components"] = []
@@ -2448,8 +2447,8 @@ def get_run(
             "findingCount": len(findings),
             "vulnerableComponentCount": affected_count,
             "policyCount": _policy_count(analysis),
-            # Each snapshot repeats the whole policy document; the latest one is
-            # at the top level and older ones come from the policy-snapshot route.
+            # Each snapshot repeats the whole policy document, so snapshots are
+            # served only by the policy-snapshot route.
             **_native_policy_result(analysis),
             "error": analysis.error,
         })
