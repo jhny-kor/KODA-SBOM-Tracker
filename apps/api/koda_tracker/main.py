@@ -84,6 +84,7 @@ from .sbom import (
 from .collection_coverage import coverage_for_bom
 from .sbom_workbook import MAX_WORKBOOK_BYTES, METADATA_LABELS, WORKBOOK_MEDIA_TYPE
 from .security import (
+    environment_scope,
     require_run_scope,
     run_scope,
     current_principal,
@@ -1163,6 +1164,10 @@ def register(body: RegistrationRequest, request: Request, db: Session = Depends(
     _validate_local_password(body.password)
     if body.password != body.passwordConfirm:
         raise HTTPException(422, "비밀번호 확인이 일치하지 않습니다")
+    # With LDAP on, a self-registered name would block that LDAP user's first
+    # login (username conflict) and could be approved by mistake.
+    if db.scalar(select(LdapSettings.enabled).where(LdapSettings.id == "default")):
+        raise HTTPException(403, "LDAP 로그인을 사용하는 환경에서는 가입 신청을 받지 않습니다. 관리자에게 계정을 요청하세요")
 
     _consume_rate_limit(db, "registration", _client_address(request), 5, 3600)
 
@@ -2088,6 +2093,10 @@ async def upload_sbom(
     environment = db.get(Environment, environment_id)
     if not service or not environment:
         raise HTTPException(404, "서비스 또는 환경을 찾을 수 없습니다")
+    # Interactive accounts write only where they may read; an upload becomes
+    # the environment's current run. Tokens keep their own service scope.
+    if not db.scalar(select(Environment.id).where(Environment.id == environment.id, environment_scope(principal, Environment.id))):
+        raise HTTPException(403, "지정되지 않은 환경에는 SBOM을 업로드할 수 없습니다")
     if not service.active:
         raise HTTPException(409, "비활성 서비스에는 SBOM을 업로드할 수 없습니다")
     if not environment.active:

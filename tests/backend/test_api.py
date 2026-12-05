@@ -539,3 +539,57 @@ def test_component_api_returns_crypto_properties() -> None:
         assert upload.status_code == 202
         items = client.get(f"/api/v1/sbom-runs/{upload.json()['runId']}/components").json()["items"]
         assert [item["cryptoProperties"] for item in items] == [crypto]
+
+
+def test_user_upload_requires_environment_assignment() -> None:
+    sbom = json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", "components": []}).encode()
+    admin = {"username": "test-admin", "password": "correct-horse-battery-staple"}
+    uploader = {"username": "scope-uploader", "password": "long-enough-password"}
+    with TestClient(app) as client:
+        def login(credentials):
+            response = client.post("/api/v1/auth/login", json=credentials)
+            assert response.status_code == 200
+            return {"X-CSRF-Token": response.json()["csrfToken"]}
+
+        def upload(headers):
+            return client.post(
+                "/api/v1/sbom-runs",
+                data={"serviceId": service_id, "environmentId": environment_id, "releaseVersion": "1.0"},
+                files={"sbom": ("scope.cdx.json", sbom, "application/json")},
+                headers=headers,
+            )
+
+        headers = login(admin)
+        service_id = client.post("/api/v1/services", json={"slug": "scope-upload", "name": "범위 업로드"}, headers=headers).json()["id"]
+        environment_id = client.get("/api/v1/environments").json()[0]["id"]
+        user_id = client.post("/api/v1/users", json={**uploader, "role": "uploader"}, headers=headers).json()["id"]
+        assert upload(headers).status_code == 202
+
+        denied = upload(login(uploader))
+        assert denied.status_code == 403
+        assert "지정되지 않은 환경" in denied.json()["detail"]
+
+        assigned = client.put(f"/api/v1/environment-administrators/{environment_id}", json={"userIds": [user_id]}, headers=login(admin))
+        assert assigned.status_code == 200
+        assert upload(login(uploader)).status_code == 202
+
+
+def test_registration_is_refused_while_ldap_login_is_enabled() -> None:
+    from koda_tracker.models import LdapSettings
+
+    body = {"username": "ldap-squatter", "password": "long-enough-password", "passwordConfirm": "long-enough-password"}
+    with TestClient(app) as client:
+        with SessionLocal() as db:
+            row = db.get(LdapSettings, "default") or LdapSettings(id="default")
+            previous, row.enabled = bool(row.enabled), True
+            db.add(row)
+            db.commit()
+        try:
+            response = client.post("/api/v1/auth/register", json=body)
+            assert response.status_code == 403
+            assert "LDAP" in response.json()["detail"]
+        finally:
+            with SessionLocal() as db:
+                db.get(LdapSettings, "default").enabled = previous
+                db.commit()
+        assert client.post("/api/v1/auth/register", json=body).status_code == 202
