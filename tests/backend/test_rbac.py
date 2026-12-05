@@ -9,6 +9,7 @@ from sqlalchemy import create_engine, inspect as inspect_database, text
 from sqlalchemy.orm import Session
 
 from koda_tracker.db import Base, SessionLocal, ensure_environment_active_column, ensure_postgres_manager_enum, ensure_user_approval_state_column, ensure_user_identity_columns
+from koda_tracker.environment_admin_models import EnvironmentAdministrator
 from koda_tracker.main import app
 from koda_tracker.models import Job, Role, RolePolicy, User
 from koda_tracker.security import DEFAULT_ROLE_PERMISSIONS, PERMISSION_CATALOG, hash_password
@@ -291,6 +292,9 @@ def test_upload_only_browser_user_can_read_only_its_own_job() -> None:
             service_id = client.get("/api/v1/services").json()[0]["id"]
             environment_id = client.get("/api/v1/environments").json()[0]["id"]
             user = _create_user(client, admin_headers, "analyst", "upload-only")
+            with SessionLocal() as db:  # uploads need an environment assignment
+                db.merge(EnvironmentAdministrator(environment_id=environment_id, user_id=user["id"], assigned_by="test"))
+                db.commit()
             client.cookies.clear()
             _, headers = _login(client, user["username"])
             upload = client.post(

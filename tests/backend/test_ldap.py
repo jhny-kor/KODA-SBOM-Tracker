@@ -354,6 +354,8 @@ def test_admin_can_hard_delete_user_and_reuse_username() -> None:
             assert environment.status_code in {201, 409}
             service_id = next(item["id"] for item in user_client.get("/api/v1/services").json() if item["slug"] == "deleted-user")
             environment_id = next(item["id"] for item in user_client.get("/api/v1/environments").json() if item["slug"] == "deleted-user")
+            assigned = client.put(f"/api/v1/environment-administrators/{environment_id}", json={"userIds": [created.json()["id"]]}, headers=headers)
+            assert assigned.status_code == 200
             upload = user_client.post(
                 "/api/v1/sbom-runs",
                 data={"serviceId": service_id, "environmentId": environment_id, "releaseVersion": f"deleted-user-{base64.urlsafe_b64encode(username.encode()).decode()}"},
