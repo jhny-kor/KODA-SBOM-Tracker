@@ -97,3 +97,17 @@ def test_invalid_nis_csv_leaves_no_run_job_or_artifact(context, monkeypatch, cas
     assert context.db.scalar(select(func.count()).select_from(SbomRun)) == 0
     assert context.db.scalar(select(func.count()).select_from(Job)) == 0
     assert not list(context.settings.artifact_dir.iterdir())
+
+
+def test_bom_kit_nis_upload_preserves_serial_and_hash(context):
+    header = HEADER.replace("CycloneDXNo.", "CycloneDX No.")
+    row = list(ROW)
+    row[2] = "urn:uuid:b88ef9a8-2ca0-4d9f-a41c-122b987ff970"
+    row[11] = f"SHA-512:{'b' * 128}; SHA-256:{'a' * 64}"
+    raw = document(row, header=header)
+    response = upload(context, raw)
+    assert response.status_code == 202, response.text
+    run = context.db.get(SbomRun, response.json()["runId"])
+    assert {"name": "koda:nis:CycloneDXNo.", "value": row[2]} in run.normalized_bom["metadata"]["properties"]
+    assert run.normalized_bom["components"][0]["hashes"] == [{"alg": "SHA-256", "content": "a" * 64}]
+    assert context.client.get(f"/api/v1/sbom-runs/{run.id}/artifact").content == raw

@@ -16,7 +16,7 @@ _COLUMNS = (
 _DOCUMENT_FIELDS = frozenset(_COLUMNS[:7]) | {"SBOM Author Name", "Timestamp"}
 _ROW_CHAR_LIMIT = 64 * 1024
 _PURL = re.compile(r"pkg:[a-zA-Z][a-zA-Z0-9.+-]*/\S{1,799}")
-_SHA256 = re.compile(r"(?:alg\s*:\s*SHA-?256\s+content\s*:\s*)?([a-f0-9]{64})", re.IGNORECASE)
+_SHA256 = re.compile(r"(?:alg\s*:\s*SHA-?256\s+content\s*:\s*|SHA-?256\s*:\s*)?([a-f0-9]{64})", re.IGNORECASE)
 
 
 def is_nis_csv(prefix: bytes) -> bool:
@@ -44,7 +44,8 @@ def read_nis_csv(source, *, max_components: int) -> dict:
 
     try:
         reader = csv.reader(lines(), strict=True)
-        header = next(reader, [])
+        # Keep the document property name stable across both CSV exporters.
+        header = ["CycloneDXNo." if name == "CycloneDX No." else name for name in next(reader, [])]
         if len(header) != len(_COLUMNS) or set(header) != set(_COLUMNS):
             raise ValueError("NIS-SBOM 1.0 CSV 기본 열 20개가 필요합니다")
         components = []
@@ -79,8 +80,13 @@ def read_nis_csv(source, *, max_components: int) -> dict:
                 component["purl"] = identifier
             if supplier := fields["Component Supplier Name"]:
                 component["supplier"] = {"name": supplier}
-            if digest := _SHA256.fullmatch(fields["Component Hash"]):
-                component["hashes"] = [{"alg": "SHA-256", "content": digest[1].lower()}]
+            digests = {
+                digest[1].lower()
+                for value in fields["Component Hash"].split(";")
+                if (digest := _SHA256.fullmatch(value.strip()))
+            }
+            if len(digests) == 1:
+                component["hashes"] = [{"alg": "SHA-256", "content": digests.pop()}]
             if license_name := fields["License Name·Version"]:
                 component["licenses"] = [{"license": {"name": license_name}}]
             if not components:
