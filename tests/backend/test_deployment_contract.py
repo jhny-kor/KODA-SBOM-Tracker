@@ -41,8 +41,8 @@ def test_upload_limit_defaults_match_gateway_and_ui() -> None:
 
     assert "max_upload_bytes: int = 5 * 1024**3" in config
     assert 'id="sbom-upload-limit"' in ui
-    assert "최대 100 MiB" in ui and "압축 해제 후 최대 5 GiB" in ui
-    assert "128 MiB 초과 문서는 CycloneDX 1.6/1.7 UTF-8 JSON" in ui
+    assert "최대 100 MB" in ui and "압축 해제 후 최대 5 GB" in ui
+    assert "128 MB 초과 문서는 CycloneDX 1.6/1.7 UTF-8 JSON" in ui
     assert "client_max_body_size 5122m;" in (ROOT / "deploy/nginx/gateway.conf.template").read_text()
 
 
