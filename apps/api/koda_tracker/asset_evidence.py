@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable
 
 PREFIX = "koda:asset:"
@@ -16,6 +17,25 @@ def _text(value, field, limit=1024):
     return value
 
 
+def _reject_constant(name):
+    raise ValueError(f"Non-finite number {name}")
+
+
+def _finite(text):
+    value = float(text)
+    return value if math.isfinite(value) else _reject_constant(text)
+
+
+def _depth(value):
+    deepest, pending = 0, [(value, 1)]
+    while pending:
+        value, depth = pending.pop()
+        if isinstance(value, (dict, list)):
+            deepest = max(deepest, depth)
+            pending.extend((item, depth + 1) for item in (value.values() if isinstance(value, dict) else value))
+    return deepest
+
+
 def _spdx_id(identity):
     return "SPDXRef-KodaAsset-" + hashlib.sha256(identity.encode()).hexdigest()[:32]
 
@@ -27,7 +47,7 @@ def apply_spdx_asset(package, component):
     if len(comment) > 65536:
         raise ValueError("KODA asset evidence exceeds limit")
     try:
-        asset = json.loads(comment[len(PREFIX):])
+        asset = json.loads(comment[len(PREFIX):], parse_constant=_reject_constant, parse_float=_finite)
     except (ValueError, RecursionError) as exc:
         raise ValueError("Invalid KODA asset evidence JSON") from exc
     if not isinstance(asset, dict):
@@ -62,6 +82,13 @@ def apply_spdx_asset(package, component):
         key = _text(key, "property name", 256)
         properties["evidence:" + key] = _text(val, "property value", 4096)
     component["type"] = kind
+    if "cryptoProperties" in asset:
+        # Same object the CycloneDX output carries (about 5 levels deep); the comment limit bounds its size, _depth its nesting.
+        if kind != "cryptographic-asset":
+            raise ValueError("KODA asset cryptoProperties need the cryptographic-asset kind")
+        if not isinstance(asset["cryptoProperties"], dict) or _depth(asset["cryptoProperties"]) > 32:
+            raise ValueError("Invalid KODA asset cryptoProperties")
+        component["cryptoProperties"] = asset["cryptoProperties"]
     vendor = _text(asset.get("vendor", ""), "vendor")
     if vendor:
         component["manufacturer"] = {"name": vendor}
