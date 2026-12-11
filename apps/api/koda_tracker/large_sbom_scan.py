@@ -20,7 +20,6 @@ from .streaming_nvd import read_json_sections
 _MAX_BATCH_BYTES = 48 * 1024**2
 _MAX_BATCH_COMPONENTS = 4096
 _MAX_RESULT_BYTES = 128 * 1024**2
-_MAX_MATCHES = 100_000
 _MAX_DISTRO_CONTEXTS = 64
 _MAX_DIAGNOSTIC_BYTES = 4096
 _BATCH_TIMEOUT = 300
@@ -198,6 +197,9 @@ def scan_large_sbom(
     next_prefix = _encode({**root, "metadata": subsequent})[:-1] + b',"components":['
     if max(len(prefix), len(next_prefix)) + context_size + 2 > _MAX_BATCH_BYTES:
         raise ValueError("대용량 SBOM Grype 분석의 공통 메타데이터 크기 한도를 초과했습니다")
+    from .config import get_settings
+
+    max_matches = get_settings().max_scan_matches
     match_count = 0
     tool_version = ""
 
@@ -214,8 +216,8 @@ def scan_large_sbom(
         if value["artifact"].get("id") in marker_refs:
             return
         match_count += 1
-        if match_count > _MAX_MATCHES:
-            raise ValueError("대용량 SBOM Grype 분석의 취약점 결과 수 한도를 초과했습니다")
+        if match_count > max_matches:
+            raise ValueError(f"대용량 SBOM Grype 분석의 취약점 결과 수 한도({max_matches:,}개, TRACKER_MAX_SCAN_MATCHES)를 초과했습니다")
         on_match(value)
 
     with tempfile.TemporaryDirectory(prefix=".koda-grype-batches-", dir=spool) as temporary:

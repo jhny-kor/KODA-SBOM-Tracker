@@ -118,7 +118,8 @@ def test_upload_json_keeps_escaped_text_across_preflight_chunks(tmp_path, monkey
     note = "x" * (64 * 1024 - 2 - len(prefix)) + '"{[},:' * 20 + "예제"
     source = tmp_path / "sbom.json"
     source.write_bytes((prefix + json.dumps(note, ensure_ascii=False) + "}}").encode(encoding))
-    monkeypatch.setattr(sbom_module, "MAX_UPLOAD_JSON_MARKS", 16)
+    from koda_tracker.config import get_settings
+    monkeypatch.setattr(get_settings(), "max_sbom_json_items", 16)
 
     payload, _ = sbom_module.parse_sbom_upload_document(source)
 
@@ -129,12 +130,13 @@ def test_upload_json_keeps_escaped_text_across_preflight_chunks(tmp_path, monkey
     ("setting", "limit", "message"),
     [("MAX_UPLOAD_DOCUMENT_BYTES", 10, "파싱 크기"),
      ("MAX_UPLOAD_DOCUMENT_DEPTH", 1, "중첩 깊이"),
-     ("MAX_UPLOAD_JSON_MARKS", 5, "구조 복잡도")],
+     ("max_sbom_json_items", 5, "구조 항목 수")],
 )
 def test_upload_json_checks_document_budget_before_decoding(tmp_path, monkeypatch, setting, limit, message):
     source = tmp_path / "sbom.json"
     source.write_text('{"bomFormat":"CycloneDX","specVersion":"1.6","components":[]}', encoding="utf-8")
-    monkeypatch.setattr(sbom_module, setting, limit)
+    from koda_tracker.config import get_settings
+    monkeypatch.setattr(get_settings() if setting.islower() else sbom_module, setting, limit)
 
     def should_not_decode(_source):
         pytest.fail("Out-of-budget JSON reached the whole-document decoder")

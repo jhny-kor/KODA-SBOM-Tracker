@@ -20,11 +20,8 @@ from .sbom import MAX_UPLOAD_DOCUMENT_BYTES, SbomValidationError, validate_file_
 
 CYCLONEDX_JSON = "application/vnd.cyclonedx+json"
 LARGE_DOCUMENT_THRESHOLD = MAX_UPLOAD_DOCUMENT_BYTES
-_MAX_PROJECTION_BYTES = 48 * 1024**2
 _MAX_FRAGMENT_BYTES = 48 * 1024**2
 _MAX_INSERT_BYTES = 8 * 1024**2
-_MAX_DEPENDENCIES = 100_000
-_MAX_EDGES = 500_000
 _COMPONENT_FIELDS = (
     "bom-ref", "type", "group", "name", "version", "purl", "cpe", "swid", "hashes", "licenses",
     "supplier", "author", "publisher", "legacyLicense", "legacyLiteralFields", "isInternal",
@@ -90,22 +87,29 @@ def _project_properties(component: dict, result: dict) -> None:
 
 class LargeSbom:
     def __init__(self, spool: sqlite3.Connection, max_components: int, unpacked_bytes: int):
+        from .config import get_settings
+
+        settings = get_settings()
         self.spool = spool
         self.max_components = max_components
+        self.max_summary_bytes = settings.max_sbom_summary_bytes
+        self.max_dependencies = settings.max_sbom_dependencies
+        self.max_relationships = settings.max_sbom_relationships
         self.unpacked_bytes = unpacked_bytes
         self.component_count = 0
         self.projection_bytes = 0
         self.components: list[dict] = []
-        self.dependencies: list[dict] = []
+        self.dependency_count = 0
         self.edge_count = 0
         self.asset_properties = AssetPropertyValidator()
         self.metadata: dict = {}
 
     def _budget(self, size: int) -> None:
         self.projection_bytes += size
-        if self.projection_bytes > _MAX_PROJECTION_BYTES:
+        if self.projection_bytes > self.max_summary_bytes:
             raise SbomValidationError(
-                "대용량 SBOM의 구성요소 요약과 의존 관계가 메모리 처리 한도를 초과했습니다"
+                f"대용량 SBOM의 구성요소 요약이 메모리 처리 한도({self.max_summary_bytes:,}바이트, "
+                "TRACKER_MAX_SBOM_SUMMARY_BYTES)를 초과했습니다"
             )
 
     def _project(self, record: dict, projection: dict) -> None:
@@ -126,13 +130,16 @@ class LargeSbom:
         self.components.append(projection)
 
     def add_dependency(self, record: dict) -> None:
+        # The graph is read back from stored records (StoredDependencies), so a
+        # host with millions of references does not have to fit in memory.
         self.edge_count += len(record.get("dependsOn", [])) + len(record.get("provides", []))
-        if len(self.dependencies) >= _MAX_DEPENDENCIES or self.edge_count > _MAX_EDGES:
-            raise SbomValidationError("대용량 SBOM의 의존 관계 또는 참조 수가 처리 한도를 초과했습니다")
-        projection = {key: record[key] for key in ("ref", "dependsOn", "provides") if key in record}
-        self._budget(len(_encode(projection)) + 1)
-        self._store("dependencies", len(self.dependencies), record)
-        self.dependencies.append(projection)
+        if self.dependency_count >= self.max_dependencies or self.edge_count > self.max_relationships:
+            raise SbomValidationError(
+                f"대용량 SBOM의 의존 관계({self.max_dependencies:,}개, TRACKER_MAX_SBOM_DEPENDENCIES) 또는 "
+                f"참조 수({self.max_relationships:,}개, TRACKER_MAX_SBOM_RELATIONSHIPS) 한도를 초과했습니다"
+            )
+        self._store("dependencies", self.dependency_count, record)
+        self.dependency_count += 1
 
     def _store(self, section: str, ordinal: int, record: dict) -> None:
         try:
@@ -148,8 +155,8 @@ class LargeSbom:
     @property
     def compatibility_view(self) -> dict:
         return {
-            **self.metadata, "components": self.components, "dependencies": self.dependencies,
-            "_trackerUnpackedBytes": self.unpacked_bytes,
+            **self.metadata, "components": self.components,
+            "_trackerDependencyCount": self.dependency_count, "_trackerUnpackedBytes": self.unpacked_bytes,
         }
 
     def _rows(self, section: str):
@@ -265,6 +272,30 @@ def verify_large_record_counts(db: Session, run_id: str, bom: dict) -> None:
     }
     for section in ("components", "dependencies"):
         expected = len(bom.get(section, []))
+        if section == "dependencies" and "_trackerDependencyCount" in bom:
+            expected = bom["_trackerDependencyCount"]
         actual = counts.get(section, (0, None, None))
         if actual != ((expected, 0, expected - 1) if expected else (0, None, None)):
             raise SbomValidationError("대용량 SBOM의 저장 레코드 수가 업로드 시점과 일치하지 않습니다")
+
+
+class StoredDependencies:
+    """Re-iterable dependency graph of a split document, read from its records."""
+
+    def __init__(self, db: Session, run_id: str, count: int):
+        self.db, self.run_id, self.count = db, run_id, count
+
+    def __iter__(self) -> Iterator[dict]:
+        return iter_large_records(self.db, self.run_id, "dependencies")
+
+    def __len__(self) -> int:
+        return self.count
+
+
+def with_stored_dependencies(db: Session, run, bom: dict | None = None) -> dict:
+    """Attach the stored graph of split runs; older split runs kept it inline."""
+    bom = (getattr(run, "normalized_bom", None) or {}) if bom is None else bom
+    count = bom.get("_trackerDependencyCount")
+    if not getattr(run, "split_document", False) or type(count) is not int:
+        return bom
+    return {**bom, "dependencies": StoredDependencies(db, run.id, count)}

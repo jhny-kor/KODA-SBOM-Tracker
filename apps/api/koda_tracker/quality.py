@@ -366,17 +366,20 @@ def diagnose(bom: dict, profile: dict, evaluated_at: datetime):
         refs[root['bom-ref']] = '$.metadata.component'
     dependencies = bom.get('dependencies')
     unresolved = 0
-    graph = {}; edge_count = 0
+    # Integer node ids keep hosts with millions of references within memory.
+    graph = {}; edge_count = 0; node_ids = {}
+    node_id = lambda ref: node_ids.setdefault(ref, len(node_ids))
     if not dependencies:
-        add('graph.missing','warning','$.dependencies','의존성 그래프가 없습니다',dependencies,'구성요소 관계 그래프')
+        add('graph.missing','warning','$.dependencies','의존성 그래프가 없습니다',[] if dependencies is not None else None,'구성요소 관계 그래프')
     for index, dep in enumerate(dependencies or []):
         if not isinstance(dep, dict) or not isinstance(dep.get('dependsOn', []), list):
             raise ValueError('의존성 항목은 ref와 dependsOn 배열을 가진 객체여야 합니다')
         origin = dep.get('ref')
         targets = dep.get('dependsOn', [])
-        graph.setdefault(origin, set()).update(targets)
-        for field, ref in [('ref',origin), *[(f'dependsOn[{i}]',r) for i,r in enumerate(targets)]]:
+        graph.setdefault(node_id(origin), []).extend(map(node_id, targets))
+        for position, ref in enumerate((origin, *targets)):
             if ref not in refs:
+                field = 'ref' if position == 0 else f'dependsOn[{position - 1}]'
                 unresolved += 1
                 add('graph.unresolved_ref','error',f'$.dependencies[{index}].{field}','존재하지 않는 구성요소 참조',ref,'문서에 존재하는 bom-ref')
         edge_count += len(targets)
@@ -398,12 +401,12 @@ def diagnose(bom: dict, profile: dict, evaluated_at: datetime):
     if cyclic:
         add('graph.cycle','warning','$.dependencies','의존성 순환이 있습니다',True,'생태계의 허용 여부 확인')
     if dependencies and root.get('bom-ref'):
-        reached = set(); todo = [root['bom-ref']]
+        reached = set(); todo = [node_id(root['bom-ref'])]
         while todo:
-            node = todo.pop()
-            if node not in reached:
-                reached.add(node);todo.extend(graph.get(node, ()))
-        disconnected = len(set(refs) - reached)
+            current = todo.pop()
+            if current not in reached:
+                reached.add(current);todo.extend(graph.get(current, ()))
+        disconnected = sum(node_ids.get(ref) not in reached for ref in refs)
         if disconnected:
             add('graph.disconnected','warning','$.dependencies','루트와 연결되지 않은 구성요소가 있습니다',disconnected,0)
     timestamp = metadata.get('timestamp'); parsed = _date(timestamp)
@@ -470,8 +473,12 @@ def evaluate_quality(db: Session, run: SbomRun, actor='worker', force=False):
             if not split_document:
                 bom, _ = parse_sbom_file(artifact, workbook=run.media_type == WORKBOOK_MEDIA_TYPE)
             else:
-                from .large_sbom import verify_large_record_counts
+                from .large_sbom import (
+                    verify_large_record_counts,
+                    with_stored_dependencies,
+                )
                 verify_large_record_counts(db, run.id, bom)
+                bom = with_stored_dependencies(db, run, bom)
             source_basis = 'verified_original_artifact'
         issues, summary = diagnose(bom, profile, now())
         summary['sourceBasis'] = source_basis

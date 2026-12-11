@@ -112,8 +112,11 @@ def score_quality(bom: dict, issues: list[dict], summary: dict, weights: dict | 
     counts = Counter(usable_refs)
     unique_refs = {ref for ref, n in counts.items() if n == 1}
     dependencies = bom.get('dependencies') or []
-    graph: dict[str, set[str]] = {}
-    mentions = []
+    # Integer node ids keep hosts with millions of references within memory.
+    graph: dict[int, list[int]] = {}
+    node_ids: dict[str, int] = {}
+    # A repeated reference is the same resolution check, not extra evidence.
+    mentioned_refs = set()
     for dependency in dependencies:
         if not isinstance(dependency, dict):
             raise ValueError('의존성 항목은 객체여야 합니다')
@@ -121,15 +124,15 @@ def score_quality(bom: dict, issues: list[dict], summary: dict, weights: dict | 
         if not isinstance(targets, list):
             raise ValueError('dependsOn은 배열이어야 합니다')
         origin = dependency.get('ref')
-        mentions.extend([origin, *targets])
+        mentioned_refs.add(origin)
+        mentioned_refs.update(targets)
         if isinstance(origin, str):
-            graph.setdefault(origin, set()).update(t for t in targets if isinstance(t, str))
-    # A repeated reference is the same resolution check, not extra evidence.
-    mentioned_refs = set(mentions)
+            graph.setdefault(node_ids.setdefault(origin, len(node_ids)), []).extend(
+                node_ids.setdefault(t, len(node_ids)) for t in targets if isinstance(t, str))
     reachable = set()
     root_ref = root.get('bom-ref')
-    if isinstance(root_ref, str) and root_ref in unique_refs and root_ref in graph:
-        todo = [root_ref]
+    if isinstance(root_ref, str) and root_ref in unique_refs and node_ids.get(root_ref) in graph:
+        todo = [node_ids[root_ref]]
         while todo:
             ref = todo.pop()
             if ref not in reachable:
@@ -141,7 +144,7 @@ def score_quality(bom: dict, issues: list[dict], summary: dict, weights: dict | 
         _check('componentRefs', sum(isinstance(ref, str) and ref in unique_refs for ref in refs), len(refs)),
         _check('resolvedReferences', sum(isinstance(ref, str) and ref in unique_refs for ref in mentioned_refs), len(mentioned_refs)),
         _check('acyclic', int('graph.cycle' not in rules) if graph_present else 0, int(graph_present)),
-        _check('rootConnectivity', sum(isinstance(c.get('bom-ref'), str) and c['bom-ref'] in reachable for c, _ in components), count),
+        _check('rootConnectivity', sum(isinstance(c.get('bom-ref'), str) and node_ids.get(c['bom-ref']) in reachable for c, _ in components), count),
     ]
     timestamp_ok = _timestamp(metadata.get('timestamp')) and not any(
         rule.startswith('provenance.timestamp_') or rule == 'provenance.stale' for rule in rules)

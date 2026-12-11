@@ -38,7 +38,8 @@ def test_split_upload_preserves_original_records_and_reanalyzes(context, monkeyp
     assert context.client.get(f"/api/v1/sbom-runs/{run.id}/artifact").content == original
     assert list(iter_large_records(context.db, run.id, "components")) == payload["components"]
     assert list(iter_large_records(context.db, run.id, "dependencies")) == payload["dependencies"]
-    assert run.normalized_bom["dependencies"] == payload["dependencies"]
+    # The graph stays in stored records; only its count is kept inline.
+    assert "dependencies" not in run.normalized_bom and run.normalized_bom["_trackerDependencyCount"] == 2
     assert run.normalized_bom["components"][0].get("properties") is None
     assert context.db.get(Job, receipt["jobId"]).state == JobState.QUEUED
 
@@ -72,6 +73,20 @@ def test_split_upload_preserves_original_records_and_reanalyzes(context, monkeyp
     assert failed.state == JobState.FAILED
     assert "레코드 수" in failed.error
     assert failed.findings == []
+
+
+@pytest.mark.parametrize(("setting", "value", "env"), [
+    ("max_sbom_dependencies", 1, "TRACKER_MAX_SBOM_DEPENDENCIES"),
+    ("max_sbom_relationships", 0, "TRACKER_MAX_SBOM_RELATIONSHIPS"),
+    ("max_sbom_summary_bytes", 64, "TRACKER_MAX_SBOM_SUMMARY_BYTES"),
+])
+def test_split_upload_limits_come_from_settings(context, monkeypatch, setting, value, env):
+    from koda_tracker.config import get_settings
+    monkeypatch.setattr(main, "LARGE_DOCUMENT_THRESHOLD", 512)
+    monkeypatch.setattr(get_settings(), setting, value)
+    result = upload(context, json.dumps(cyclonedx()).encode())
+    assert result.status_code == 422 and env in result.text
+    assert context.db.scalar(select(func.count()).select_from(SbomDocumentRecord)) == 0
 
 
 def test_invalid_late_input_or_expanded_quota_leaves_no_split_rows(context, monkeypatch):

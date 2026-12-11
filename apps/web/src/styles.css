@@ -291,6 +291,11 @@ button.danger.compact { min-height: 30px; padding: 0 10px; font-size: 12px; }
 .integration-status { margin-top: 20px; }
 .integration-status-body { padding: 16px; display: flex; gap: 18px; align-items: center; flex-wrap: wrap; font-size: 13px; }
 .integration-status-body p { flex-basis: 100%; margin: 0; color: var(--muted); }
+.processing-limits-body { padding: 16px; display: grid; gap: 12px; font-size: 13px; }
+.processing-limits-body p { margin: 0; }
+.processing-limits-body .limit-input { display: flex; align-items: center; gap: 6px; max-width: 16rem; }
+.processing-limits-body .limit-input input { flex: 1; min-width: 0; }
+.processing-limits-body .limit-input small { flex: 0 0 1.6rem; }
 .integration-settings-panel > .table-frame + .table-frame { margin-top: 16px; }
 .table-title { margin: 0; padding: 14px 16px; border-bottom: 1px solid var(--border); font-size: 15px; }
 .compact { min-height: 30px; padding: 0 10px; font-size: 12px; }
@@ -776,6 +781,7 @@ select, input, textarea, .form-row > label, .workflow-form > label, .workflow-fo
 }
 .table-scroll > .external-token-table { width: 100%; min-width: 760px; }
 #settings-panel-audit .table-scroll > table { width: 100%; }
+#settings-panel-processing-limits .table-scroll > table { width: 100%; }
 #settings-panel-audit td { overflow-wrap: anywhere; }
 @media (max-width: 900px) {
   .external-token-form .run-metadata-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }

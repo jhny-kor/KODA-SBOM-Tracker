@@ -87,6 +87,9 @@ def create_components(db: Session, run: SbomRun, *, refresh: bool = False) -> No
 
 def analyze_offline(db: Session, run: SbomRun) -> AnalysisRevision:
     from .data_updates import release_read_lease
+    from .processing_limits import apply_limits
+
+    apply_limits(db)
     with release_read_lease(get_settings()):
         return _analyze_offline(db, run)
 
@@ -143,8 +146,11 @@ def _analyze_offline(db: Session, run: SbomRun) -> AnalysisRevision:
             finding = _grype_finding(match, context, component_refs)
             if split_document:
                 finding_bytes += len(json.dumps(finding, ensure_ascii=False).encode())
-                if finding_bytes > 64 * 1024**2:
-                    raise ValueError("대용량 SBOM 취약점 결과가 저장 크기 한도를 초과했습니다")
+                if finding_bytes > settings.max_scan_result_bytes:
+                    raise ValueError(
+                        f"대용량 SBOM 취약점 결과가 저장 크기 한도({settings.max_scan_result_bytes:,}바이트, "
+                        "TRACKER_MAX_SCAN_RESULT_BYTES)를 초과했습니다"
+                    )
             findings.append(finding)
 
         if split_document:

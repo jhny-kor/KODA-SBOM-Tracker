@@ -98,6 +98,7 @@ from .security import (
     DEFAULT_ROLE_PERMISSIONS,
     PERMISSION_CATALOG,
 )
+from .processing_limits import apply_limits, router as processing_limits_router
 from .services import audit, create_components, enqueue
 from .policies import PolicyDocument, get_policy_document, validate_policy_expressions, validate_expression, preview_expression, policy_context_for_run, policy_components_for_run
 from . import package_metadata_models, vulnerability_intelligence_models
@@ -482,6 +483,7 @@ app.include_router(vulnerability_intelligence_router)
 app.include_router(project_catalog_router)
 app.include_router(private_vulnerability_router)
 app.include_router(quality_router)
+app.include_router(processing_limits_router)
 app.include_router(ci_gate_router)
 app.include_router(environment_admin_router)
 app.include_router(library_router)
@@ -2101,6 +2103,7 @@ async def upload_sbom(
         if not isinstance(parsed_source_metadata, dict):
             raise HTTPException(422, "예약 점검 메타데이터는 객체여야 합니다")
     source_value, parsed_source_metadata = _validated_source_metadata(principal, source_value, parsed_source_metadata)
+    apply_limits(db)
     workbook = Path(sbom.filename or "").suffix.lower() == ".xlsx"
     max_bytes = get_settings().max_upload_bytes
     staged_path, raw_sha256, size_bytes = await _stage_upload(

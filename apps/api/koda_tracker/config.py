@@ -15,6 +15,14 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 5 * 1024**3
     max_request_body_bytes: int = 64 * 1024
     max_sbom_components: int = 50_000
+    # Large-host limits. Dependency records of split CycloneDX documents stay in
+    # stored records, so only the component summary is held in memory.
+    max_sbom_summary_bytes: int = 48 * 1024**2
+    max_sbom_dependencies: int = 100_000
+    max_sbom_relationships: int = 500_000
+    max_sbom_json_items: int = 4_000_000
+    max_scan_matches: int = 100_000
+    max_scan_result_bytes: int = 64 * 1024**2
     max_service_runs: int = 10_000
     max_service_components: int = 2_000_000
     max_queued_jobs: int = 100

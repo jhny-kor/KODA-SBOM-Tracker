@@ -9,6 +9,7 @@ from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint, select
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from .db import Base, get_db
+from .large_sbom import StoredDependencies, with_stored_dependencies
 from .library_api import package_coordinate
 from .external_api import read_token, require_run, router as external_router
 from .models import AnalysisRevision, Environment, JobState, ProcessingState, Release, RunComponent, SbomRun, Service, new_id, now
@@ -147,7 +148,7 @@ def dependency_paths(bom, refs):
     bom = bom or {}
     root = ((bom.get("metadata") or {}).get("component") or {}).get("bom-ref")
     graph = bom.get("dependencies")
-    if not root or not isinstance(graph, list):
+    if not root or not isinstance(graph, (list, StoredDependencies)):
         return [], "unknown"
     edges = defaultdict(set)
     edge_count = 0
@@ -286,7 +287,7 @@ def _assess(body: AssessmentRequest, db: Session, token=None, *, principal=None)
     if not versions:
         raise HTTPException(422, "후보 SBOM에서 해당 Maven 좌표와 버전을 확인할 수 없습니다")
     conflict = body.minimumJavaMajor is not None and d.java_major < body.minimumJavaMajor
-    paths, coverage = dependency_paths(base.normalized_bom, {p.bom_ref for p in base_parts})
+    paths, coverage = dependency_paths(with_stored_dependencies(db, base), {p.bom_ref for p in base_parts})
     q = select(JavaDeployment, RunComponent.version).join(RunComponent, RunComponent.run_id == JavaDeployment.run_id).join(
         SbomRun, SbomRun.id == JavaDeployment.run_id).join(Release, Release.id == SbomRun.release_id).where(
         Release.service_id == JavaDeployment.service_id, Release.environment_id == JavaDeployment.environment_id,

@@ -29,7 +29,6 @@ _CYCLONEDX_DIAGNOSTIC_BYTES = 4096
 _CYCLONEDX_OUT_OF_MEMORY = b"System.OutOfMemoryException"
 MAX_UPLOAD_DOCUMENT_BYTES = 128 * 1024**2
 MAX_UPLOAD_DOCUMENT_DEPTH = 128
-MAX_UPLOAD_JSON_MARKS = 4_000_000
 MAX_UPLOAD_JSON_DECODED_BYTES = 192 * 1024**2
 MAX_UPLOAD_XML_NODES = 1_000_000
 MAX_UPLOAD_XML_CHARS = 64 * 1024**2
@@ -52,6 +51,9 @@ def _check_upload_json_structure(source, prefix: bytes) -> None:
     # Match json.loads(bytes), including the UTF-16/32 variants it already accepts.
     # The real decoder still validates JSON syntax and decodes all field values.
     reader = io.TextIOWrapper(source, encoding=json.detect_encoding(prefix), errors="surrogatepass", newline="")
+    from .config import get_settings
+
+    max_marks = get_settings().max_sbom_json_items
     try:
         depth = marks = characters = 0
         character_width = 1
@@ -91,8 +93,10 @@ def _check_upload_json_structure(source, prefix: bytes) -> None:
                             raise SbomValidationError("유효한 JSON 문서가 아닙니다")
                     if depth > MAX_UPLOAD_DOCUMENT_DEPTH:
                         raise SbomValidationError("SBOM JSON 문서의 중첩 깊이 제한을 초과했습니다")
-                    if marks > MAX_UPLOAD_JSON_MARKS:
-                        raise SbomValidationError("SBOM JSON 문서의 구조 복잡도 제한을 초과했습니다")
+                    if marks > max_marks:
+                        raise SbomValidationError(
+                            f"SBOM JSON 문서의 구조 항목 수 제한({max_marks:,}개, TRACKER_MAX_SBOM_JSON_ITEMS)을 초과했습니다"
+                        )
     finally:
         reader.detach()
     source.seek(0)

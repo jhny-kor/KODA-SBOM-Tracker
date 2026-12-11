@@ -55,9 +55,12 @@ def to_cyclonedx(document: dict) -> dict:
     created = datetime.fromisoformat(creation["created"].replace("Z", "+00:00"))
     if created.tzinfo is None or not isinstance(creation.get("creators"), list) or not creation["creators"] or any(not isinstance(item, str) or not item.startswith(("Tool: ", "Person: ", "Organization: ")) for item in creation["creators"]):
         raise ValueError("SPDX timezone and creators are required")
+    from .config import get_settings
+
+    settings = get_settings()
     packages = _array(document.get("packages", []), "packages")
-    if len(packages) > 50000:
-        raise ValueError("SPDX package limit exceeded")
+    if len(packages) > settings.max_sbom_components:
+        raise ValueError(f"SPDX package limit ({settings.max_sbom_components:,}, TRACKER_MAX_SBOM_COMPONENTS) exceeded")
     components, by_id, known = [], {}, {"SPDXRef-DOCUMENT"}
     for package in packages:
         if not isinstance(package, dict):
@@ -151,8 +154,8 @@ def to_cyclonedx(document: dict) -> dict:
 
     relationships = _array(document.get("relationships", []), "relationships")
     dependencies = {key: set() for key in by_id}
-    if len(relationships) > 500000:
-        raise ValueError("SPDX relationship limit exceeded")
+    if len(relationships) > settings.max_sbom_relationships:
+        raise ValueError(f"SPDX relationship limit ({settings.max_sbom_relationships:,}, TRACKER_MAX_SBOM_RELATIONSHIPS) exceeded")
     for relation in relationships:
         if not isinstance(relation, dict) or not known_id(relation.get("spdxElementId")) or not known_id(relation.get("relatedSpdxElement")):
             raise ValueError("SPDX relationship references an unknown element")

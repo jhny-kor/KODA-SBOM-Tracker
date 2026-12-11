@@ -17,6 +17,7 @@ import { FlowSelect, ScrollingSelect } from "./ScrollingSelect";
 import { ScrollingText } from "./ScrollingText";
 import { ReanalysisSchedulePanel } from "./ReanalysisSchedule";
 import { PackageMetadataPanel } from "./OperationsData";
+import { ProcessingLimitsPanel } from "./ProcessingLimits";
 import { UnifiedVulnerabilityDataPanel } from "./UnifiedVulnerabilityData";
 import { ProjectCatalogPanel } from "./ProjectCatalog";
 import { PrivateVulnerabilitiesPanel } from "./PrivateVulnerabilities";
@@ -54,7 +55,7 @@ const nav: { id: Page; label: string; icon: string }[] = [
 const guideNav = { id: "guide" as Page, label: "사용 가이드", icon: "guide" };
 
 type IntegrationTab = "external" | "gitlab" | "shared-ai" | "ldap";
-type SettingsTab = "private-vulnerabilities" | "metadata" | "cve-search" | "environment-admins" | "projects" | "reanalysis" | "notifications" | "sbom-policies" | "users" | "roles" | "vulnerability" | "audit" | "integration" | "compatibility-data" | "services" | Exclude<IntegrationTab, "external">;
+type SettingsTab = "private-vulnerabilities" | "metadata" | "cve-search" | "environment-admins" | "processing-limits" | "projects" | "reanalysis" | "notifications" | "sbom-policies" | "users" | "roles" | "vulnerability" | "audit" | "integration" | "compatibility-data" | "services" | Exclude<IntegrationTab, "external">;
 
 const ROLE_LABELS: Record<string, string> = {
   admin: "관리자",
@@ -1372,6 +1373,7 @@ export function SettingsPage({ users, services, environments = [], tokens, ldapS
     if (canExternalData || canPrivateData || canMetadataData || canCveData) tabs.push({ id: "vulnerability", label: "취약점 데이터", icon: "vulnerability" });
     if (!previewMode && (canMetadata || canMetadataManage)) tabs.push({ id: "compatibility-data", label: "호환성 자료", icon: "integration" });
     if (canAccessIntegration) tabs.push({ id: "integration", label: "연동 설정", icon: "integration" });
+    if (isAdmin) tabs.push({ id: "processing-limits", label: "처리 한도", icon: "settings" });
     if (isAdmin && canAudit) tabs.push({ id: "audit", label: "감사 로그", icon: "audit" });
     return tabs;
   }, [canExternalData, canPrivateData, canMetadata, canMetadataManage, canMetadataData, canCveData, canProjects, canReanalysis, canReanalysisManage, canNotifications, canNotificationManage, canSbomPolicies, canSbomPolicyManage, canAudit, canPolicyEdit, canRoles, canServices, canTokens, canUsers, canAccessIntegration, isAdmin]);
@@ -1455,6 +1457,7 @@ export function SettingsPage({ users, services, environments = [], tokens, ldapS
     {activeTab === "sbom-policies" && (canSbomPolicies || canSbomPolicyManage) && <SbomPoliciesPanel canManage={canSbomPolicyManage} services={services} environments={environments} />}
     {activeTab === "services" && canServices && (<div id="settings-panel-services" role="tabpanel" aria-labelledby="settings-tab-services"><ServicesPage services={services} environments={environments} canManage={canCatalogManage} onChanged={onChanged} /></div>)}
     {activeTab === "environment-admins" && isAdmin && <div id="settings-panel-environment-admins" role="tabpanel" aria-labelledby="settings-tab-environment-admins"><EnvironmentAdministrators /></div>}
+    {activeTab === "processing-limits" && isAdmin && <div id="settings-panel-processing-limits" role="tabpanel" aria-labelledby="settings-tab-processing-limits"><ProcessingLimitsPanel /></div>}
     {activeTab === "users" && (canUsers || canTokens) && (<div className="settings-panel" id="settings-panel-users" role="tabpanel" aria-labelledby="settings-tab-users"><div className="settings-grid">{canUsers && (
       <div className="table-frame">
         <h2 className="table-title">사용자 {users.length}명</h2>

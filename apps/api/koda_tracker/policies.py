@@ -477,7 +477,9 @@ def _property_selectors(expressions: Iterable[str]) -> set[str] | None:
 
 
 def policy_components_for_run(db: Session, run: SbomRun, expressions: Iterable[str] = ()) -> list[dict]:
-    components = components_with_dependency_graph(getattr(run, "normalized_bom", None) or {})
+    from .large_sbom import with_stored_dependencies
+
+    components = components_with_dependency_graph(with_stored_dependencies(db, run))
     if not getattr(run, "split_document", False):
         return components
     keys = _property_selectors(expressions)
