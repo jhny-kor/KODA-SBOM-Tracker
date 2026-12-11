@@ -161,6 +161,7 @@ export interface ComponentSnapshot {
   sha256?: string | null;
   licenses?: unknown[];
   properties?: unknown[] | Record<string, unknown>;
+  cryptoProperties?: Record<string, unknown> | null;
 }
 
 export interface ComponentChange {

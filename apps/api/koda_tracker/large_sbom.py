@@ -42,6 +42,10 @@ def _analysis_component(component: dict) -> dict:
     oracle = isinstance(ref, str) and ORACLE_COMPONENT_REF.fullmatch(ref) is not None
     if oracle and "evidence" in component:
         result["evidence"] = component["evidence"]
+    crypto = component.get("cryptoProperties")
+    # ponytail: oversized cryptoProperties stay only in the stored document, like trimmed properties.
+    if component.get("type") == "cryptographic-asset" and isinstance(crypto, dict) and len(_encode(crypto)) <= 8192:
+        result["cryptoProperties"] = crypto
     if "components" in component:
         result["components"] = [_analysis_component(child) for child in component["components"]]
     return result

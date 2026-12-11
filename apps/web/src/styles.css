@@ -767,6 +767,10 @@ select, input, textarea, .form-row > label, .workflow-form > label, .workflow-fo
 .component-name-cell { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-width: 0; }
 .component-name-value, .component-name-cell > form { flex: 1; min-width: 0; }
 .component-name-cell > form { margin: 0; }
+dl.asset-evidence { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 0; margin: 0; font-size: 12px; }
+.asset-evidence dt, .asset-evidence dd { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.asset-evidence dt { font-weight: 650; }
+.asset-evidence dd { margin: 2px 0 0; }
 .component-correction-label { display: block; color: var(--muted); }
 .component-name-cell .component-correction-button { flex: none; }
 .component-name-cell input, .component-version-input, .component-add-form input {

@@ -40,7 +40,7 @@ from .compatibility_sources import MAX_ARCHIVE_BYTES as MAX_COMPATIBILITY_ARCHIV
 from .config import get_settings, session_cookie_name
 from .comparison import compare_components, compare_records
 from .db import Base, SessionLocal, engine, ensure_component_search_support, ensure_environment_active_column, ensure_ldap_subject_attribute_column, ensure_native_policy_columns, ensure_postgres_manager_enum, ensure_sbom_media_type_column, ensure_sbom_size_bytes_column, ensure_sbom_source_metadata_column, ensure_user_approval_state_column, ensure_user_identity_columns, get_db
-from .db import ensure_component_correction_removal_column, ensure_library_coordinate_columns, ensure_sbom_split_document_column
+from .db import ensure_component_correction_removal_column, ensure_component_crypto_column, ensure_library_coordinate_columns, ensure_sbom_split_document_column
 from .large_sbom import CYCLONEDX_JSON, LARGE_DOCUMENT_THRESHOLD, LargeSbom, stage_large_sbom
 from .models import (
     AnalysisRevision,
@@ -380,6 +380,7 @@ async def lifespan(_: FastAPI):
     ensure_sbom_size_bytes_column(engine)
     ensure_sbom_split_document_column(engine)
     ensure_component_correction_removal_column(engine)
+    ensure_component_crypto_column(engine)
     ensure_library_coordinate_columns(engine)
     backfill_library_coordinates(engine)
     ensure_native_policy_columns(engine)
@@ -2497,6 +2498,7 @@ def _inspector_component_payload(
         "bomRef": component.bom_ref,
         "licenses": component.licenses,
         "properties": component.properties,
+        "cryptoProperties": component.crypto_properties,
     }
 
 

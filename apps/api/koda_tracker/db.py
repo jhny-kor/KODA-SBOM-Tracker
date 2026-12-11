@@ -154,6 +154,13 @@ def ensure_component_correction_removal_column(bind=engine) -> None:
             ))
 
 
+def ensure_component_crypto_column(bind=engine) -> None:
+    if "crypto_properties" not in {column["name"] for column in inspect(bind).get_columns("run_components")}:
+        guard = "IF NOT EXISTS " if bind.dialect.name == "postgresql" else ""
+        with bind.begin() as connection:
+            connection.execute(text(f"ALTER TABLE run_components ADD COLUMN {guard}crypto_properties JSON"))
+
+
 def ensure_library_coordinate_columns(bind=engine) -> None:
     """Add stored library identities; values are filled by backfill_library_coordinates."""
     guard = "IF NOT EXISTS " if bind.dialect.name == "postgresql" else ""

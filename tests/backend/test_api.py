@@ -509,3 +509,21 @@ def test_vulnerability_bundle_sync_registers_current_release(monkeypatch, tmp_pa
             assert activated.json()["active"] is True
     finally:
         get_settings.cache_clear()
+
+
+def test_component_api_returns_crypto_properties() -> None:
+    crypto = {"assetType": "certificate", "certificateProperties": {"notValidAfter": "2027-01-10T03:10:40Z"}}
+    sbom = json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6", "serialNumber": "urn:uuid:crypto-api-test", "components": [
+        {"type": "cryptographic-asset", "bom-ref": "cert", "name": "X.509 certificate", "cryptoProperties": crypto,
+         "properties": [{"name": "koda:asset:source", "value": "etc/ssl/server.crt"}]},
+    ]}).encode()
+    with TestClient(app) as client:
+        csrf = client.post("/api/v1/auth/login", json={"username": "test-admin", "password": "correct-horse-battery-staple"}).json()["csrfToken"]
+        headers = {"X-CSRF-Token": csrf}
+        service_id = client.post("/api/v1/services", json={"slug": "crypto-api", "name": "crypto"}, headers=headers).json()["id"]
+        environment_id = next(item["id"] for item in client.get("/api/v1/environments").json() if item["slug"] == "prod")
+        upload = client.post("/api/v1/sbom-runs", data={"serviceId": service_id, "environmentId": environment_id, "releaseVersion": "1"},
+                             files={"sbom": ("crypto.cdx.json", sbom, "application/json")}, headers={**headers, "Idempotency-Key": "crypto-api"})
+        assert upload.status_code == 202
+        items = client.get(f"/api/v1/sbom-runs/{upload.json()['runId']}/components").json()["items"]
+        assert [item["cryptoProperties"] for item in items] == [crypto]

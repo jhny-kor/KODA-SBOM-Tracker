@@ -76,6 +76,7 @@ def create_components(db: Session, run: SbomRun, *, refresh: bool = False) -> No
                 sha256=sha256_for(raw),
                 licenses=licenses_for(raw),
                 properties=list(raw.get("properties") or []),
+                crypto_properties=raw["cryptoProperties"] if isinstance(raw.get("cryptoProperties"), dict) else None,
             )
         )
     mark_current(db, run)

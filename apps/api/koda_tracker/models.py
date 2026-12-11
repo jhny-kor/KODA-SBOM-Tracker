@@ -223,6 +223,7 @@ class RunComponent(Base):
     sha256: Mapped[str] = mapped_column(String(64), default="")
     licenses: Mapped[list] = mapped_column(JSON, default=list)
     properties: Mapped[list] = mapped_column(JSON, default=list)
+    crypto_properties: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Version-less package identity, stored so the library inventory groups in SQL.
     library_coordinate: Mapped[str | None] = mapped_column(Text, nullable=True, default=_library_coordinate)
     library_ecosystem: Mapped[str | None] = mapped_column(String(64), nullable=True, default=_library_ecosystem)

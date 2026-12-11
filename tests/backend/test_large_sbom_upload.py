@@ -91,3 +91,23 @@ def test_invalid_late_input_or_expanded_quota_leaves_no_split_rows(context, monk
     assert context.db.scalar(select(func.count()).select_from(SbomDocumentRecord)) == 0
     assert context.db.scalar(select(func.count()).select_from(SbomRun)) == 0
     assert not any(context.settings.artifact_dir.iterdir())
+
+
+def test_large_projection_keeps_crypto_properties():
+    from koda_tracker.large_sbom import _analysis_component
+    crypto = {"assetType": "algorithm", "algorithmProperties": {"primitive": "signature"}}
+    assert _analysis_component({"type": "cryptographic-asset", "name": "SHA256-RSA", "cryptoProperties": crypto})["cryptoProperties"] == crypto
+    assert "cryptoProperties" not in _analysis_component({"type": "library", "name": "x", "cryptoProperties": crypto})
+    huge = {"assetType": "algorithm", "note": "x" * 9000}
+    assert "cryptoProperties" not in _analysis_component({"type": "cryptographic-asset", "name": "y", "cryptoProperties": huge})
+
+
+def test_crypto_column_added_to_existing_database():
+    from sqlalchemy import create_engine, inspect, text
+    from koda_tracker.db import ensure_component_crypto_column
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE run_components (id TEXT)"))
+    ensure_component_crypto_column(engine)
+    ensure_component_crypto_column(engine)
+    assert "crypto_properties" in {column["name"] for column in inspect(engine).get_columns("run_components")}

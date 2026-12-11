@@ -23,3 +23,19 @@ it("limits the panel to device types", () => {
   const { container } = render(<AssetEvidence component={{ identityKey: "lib", name: "Library", componentType: "library" }} />);
   expect(container).toBeEmptyDOMElement();
 });
+it("shows certificate evidence and cryptoProperties", () => {
+  render(<AssetEvidence component={{ identityKey: "cert", name: "X.509 certificate", componentType: "cryptographic-asset", properties: [
+    { name: "koda:asset:evidence:weakness", value: "rsa-1024" },
+  ], cryptoProperties: { assetType: "certificate", certificateProperties: { notValidAfter: "2027-01-10T03:10:40Z" } } }} />);
+  expect(screen.getByText("암호 자산 정보")).toBeInTheDocument();
+  expect(screen.getByText("취약 판정").nextSibling).toHaveTextContent("rsa-1024");
+  expect(screen.getByText("certificateProperties.notValidAfter").nextSibling).toHaveTextContent("2027-01-10T03:10:40Z");
+});
+it("shows unlabelled crypto evidence and handles missing cryptoProperties", () => {
+  render(<AssetEvidence component={{ identityKey: "tls", name: "TLS protocol", componentType: "cryptographic-asset", cryptoProperties: null, properties: [
+    { name: "koda:asset:evidence:configurationPath", value: "etc/nginx/nginx.conf" },
+    { name: "koda:asset:evidence:negotiatedCipherSuite", value: "TLS_AES_128_GCM_SHA256" },
+  ] }} />);
+  expect(screen.getByText("설정 파일").nextSibling).toHaveTextContent("etc/nginx/nginx.conf");
+  expect(screen.getByText("negotiatedCipherSuite").nextSibling).toHaveTextContent("TLS_AES_128_GCM_SHA256");
+});
