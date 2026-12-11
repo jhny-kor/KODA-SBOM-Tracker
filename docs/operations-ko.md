@@ -13,7 +13,7 @@
 | `portal-api`, `portal-worker` | `apps/api` 실제 이미지 |
 | `postgres` | 계정·회차·정책·검토·알림을 보관하는 `sbom_tracker` DB와 전용 계정 초기화 |
 | `portal-data-updater` | 오프라인 데이터 검증·활성화·롤백 전용 worker |
-| `portal-metadata-collector` | 공식 패키지 저장소·관측 CVE의 EPSS 수집 |
+| `portal-metadata-collector` | 패키지 최신성·EPSS 캐시 수집기. 제공 Compose는 폐쇄망 모드로 외부 수집을 끄고 내부 `app` 네트워크에만 연결 |
 
 ## 2. 초기 기동
 
@@ -97,7 +97,7 @@ KEV 정책을 켠 상태에서 CISA KEV 데이터가 없으면 비해당으로 �
 - 관리자는 **설정 → 연동 설정 → LDAP 로그인 연동**에서 LDAP 연결과 그룹-역할 매핑을 저장합니다. bind
   비밀번호는 `TRACKER_LDAP_ENCRYPTION_KEY`가 없으면 저장할 수 없고, 실제 연결은
   기본적으로 StartTLS/LDAPS와 인증서 검증을 사용합니다. 현재 AI 서버와 호환해야 할 때만
-  설정 화면의 `LDAP 평문 (389)`을 선택할 수 있으며, 자격증명이 평문으로 전달될 수 있으므로
+  설정 화면의 `LDAP 평문 (389, 현재 AI 호환)`을 선택할 수 있으며, 자격증명이 평문으로 전달될 수 있으므로
   내부망 한정으로 사용하고 가능한 한 StartTLS/LDAPS로 전환합니다.
 - LDAP 자동 프로비저닝을 켜도 신규 LDAP 사용자는 항상 비활성 `승인 대기`로만
   생성됩니다. 인증 성공만으로 세션을 발급하지 않으며 관리자가 승인한 뒤 다시
@@ -257,7 +257,7 @@ gateway는 브라우저가 보낸 신원 헤더를 제거한 뒤 Tracker가 반�
 상세 경계와 장애 동작은 [KODA 통합 인증·운영 계약](koda-integration-ko.md)을
 따릅니다.
 
-관리자로 **설정 → 취약점 데이터 → 통합 압축파일 업로드·검증**을 엽니다.
+관리자로 **설정 → 취약점 데이터 → 공개 참조 자료**에서 **통합 압축파일 업로드·검증**을 누릅니다.
 서명된 통합 파일의 검증이 완료되면 **검증한 통합 자료 적용**을 누르고 활성
 릴리스와 자료별 기준일을 확인합니다. 데이터 적용에는 API나 분석 워커의 이미지
 재빌드가 필요하지 않습니다. Windows 수집 장비에서는
@@ -299,7 +299,7 @@ ENV_FILE=/opt/koda-sbom/.env
 BACKUP_SIGNING_KEY=/etc/koda/keys/backup-signing.pem
 BACKUP_VERIFY_KEY=/etc/koda/trust/backup-public.pem
 docker compose --env-file "$ENV_FILE" -f compose.yaml -f compose.airgap.yaml \
-  stop gateway portal-web portal-api portal-worker portal-data-updater portal-metadata-collector portal-project-sync
+  stop gateway portal-web portal-api portal-worker portal-data-updater portal-metadata-collector
 
 ENV_FILE="$ENV_FILE" BACKUP_ROOT=/media/koda-backup/tracker \
   KODA_BACKUP_SIGNING_KEY="$BACKUP_SIGNING_KEY" \
@@ -474,7 +474,7 @@ CEL은 별도 격리 프로세스에서 최대 10초 wall time/8초 CPU, Linux �
 
 ### VEX 검토의 적용 시점
 
-회차 상세 → VEX·검토에서 정확한 구성요소/CVE를 선택합니다. 영향 없음/오탐에는 설명과 CycloneDX 근거 코드가 필수입니다. 만료 시각을 지정할 수 있습니다. 승인 결정은 **다음 재분석**부터 새 리비전에 적용하며 과거 리비전은 다시 쓰지 않습니다. 원본 CVE와 Grype 결과는 보존하고 유효 취약점 수·제외 수·검토 근거를 별도로 표시합니다. 만료된 최신 승인이 이전 승인을 되살리지는 않습니다. `resolved` 상태 자체로 탐지 결과를 제거하지 않으며 실제 수정 버전의 새 SBOM으로 확인합니다.
+회차 상세 → **VEX · 취약점 검토**에서 정확한 구성요소/CVE를 선택합니다. 영향 없음/오탐에는 설명과 CycloneDX 근거 코드가 필수입니다. 만료 시각을 지정할 수 있습니다. 승인 결정은 **다음 재분석**부터 새 리비전에 적용하며 과거 리비전은 다시 쓰지 않습니다. 원본 CVE와 Grype 결과는 보존하고 유효 취약점 수·제외 수·검토 근거를 별도로 표시합니다. 만료된 최신 승인이 이전 승인을 되살리지는 않습니다. `resolved` 상태 자체로 탐지 결과를 제거하지 않으며 실제 수정 버전의 새 SBOM으로 확인합니다.
 
 ### 재분석 대기열과 복구
 
@@ -484,7 +484,8 @@ CEL은 별도 격리 프로세스에서 최대 10초 wall time/8초 CPU, Linux �
 
 ### Webhook 설정
 
-`.env`에서 다음 값을 지정한 뒤 API와 일반 worker를 다시 생성합니다. 설정 화면은 활성 여부와 호스트 등 비밀값이 아닌 상태만 표시합니다.
+제공 `compose.yaml`은 API와 일반 worker를 `TRACKER_OFFLINE_MODE=true`로 고정하므로 Webhook을 전송하지 않습니다.
+아래 값은 온라인 모드로 별도 구성한 배포에만 적용됩니다. `.env`에서 지정한 뒤 API와 일반 worker를 다시 생성합니다. 설정 화면은 활성 여부와 호스트 등 비밀값이 아닌 상태만 표시합니다.
 
 ```dotenv
 TRACKER_NOTIFICATION_WEBHOOK_ENABLED=true
@@ -520,10 +521,14 @@ TRACKER_NOTIFICATION_WEBHOOK_SECRET=<별도 생성한 충분히 긴 비밀키>
 
 ### 최신 버전·출시일 자동 수집
 
-`portal-metadata-collector`가 npm·PyPI·Maven·NuGet·Go·Cargo 공식 HTTPS API를 조회합니다.
-신규 업로드뿐 아니라 기존 구성요소도 자동 백필하고 기본 24시간 캐시를 갱신합니다.
+제공 `compose.yaml`은 `portal-metadata-collector`를 `TRACKER_OFFLINE_MODE=true`,
+`TRACKER_PACKAGE_METADATA_ENABLED=false`로 고정하고 내부 `app` 네트워크에만 연결합니다.
+따라서 기본 배포는 외부 저장소를 조회하지 않으며, 패키지 메타데이터는 아래 export/import로 반입합니다.
 분석 API와 Grype worker는 외부 저장소를 호출하지 않고 캐시만 읽습니다.
-수집기에만 별도 `metadata-egress` 네트워크를 연결하며 API·일반 worker는 내부망을 유지합니다.
+
+온라인 모드로 별도 구성한 배포에서는 수집기가 npm·PyPI·Maven·NuGet·Go·Cargo 공식 HTTPS API를
+조회하고, 신규 업로드와 기존 구성요소를 백필하며 기본 24시간 캐시를 갱신합니다. 이때 수집기에만
+외부 통신 경로를 허용하고 다음 값을 사용합니다.
 
 ```dotenv
 TRACKER_PACKAGE_METADATA_ENABLED=true
@@ -556,37 +561,31 @@ Maven은 ComparableVersion으로 정렬한 안정 릴리스 수, Go는 버전 �
 ### CWE·EPSS 데이터와 폐쇄망 반입
 
 CWE는 실제 Grype 결과·반입 NVD·원본 분석의 구조화된 필드에서 읽습니다.
-별도 수집기는 관측한 CVE만 FIRST 공식 API에 최대 40개씩 조회하며 모든 CVE의 벌크 복제에
+온라인 모드의 수집기는 관측한 CVE만 FIRST 공식 API에 최대 40개씩 조회하며 모든 CVE의 벌크 복제에
 API를 사용하지 않습니다. 출처·EPSS 점수·백분위·원본 기준일·관측/만료 시각을 보존합니다.
-점수는 0~1의 유한수이고, 캐시 유효기간 24시간과 원본 기준일 최대 2일을 함께 확인합니다.
+점수는 0~1의 유한수입니다. 온라인 모드는 캐시 유효기간 24시간과 원본 기준일 최대 2일을 함께 확인합니다.
+폐쇄망 모드(제공 Compose 기본)는 원본 기준일이 `TRACKER_EPSS_POLICY_MAX_AGE_DAYS`(기본 7일) 이내인지 확인하며,
+반입 자료의 `maxAgeDays`가 더 짧으면 그 값을 적용합니다.
 없음·실패·만료를 0점으로 바꾸지 않습니다. 승인된 VEX는 효과적인 정책 대상에서 제외합니다.
 
 - `GET /api/v1/vulnerability-intelligence/status`
 - `GET /api/v1/vulnerability-intelligence/export?page=1&size=1000`
-- `POST /api/v1/vulnerability-intelligence/import` (설정의 EPSS 캐시 가져오기도 제공)
+- `POST /api/v1/vulnerability-intelligence/import` (API 전용. 설정 화면은 **EPSS 관측 캐시 내보내기**만 제공하며, 새 자료는 서명된 통합 압축파일로 반입합니다)
 
 반입은 `koda-vulnerability-intelligence-v1` 형식, 원본 HTTPS 출처·기준일·관측/만료 시각이
 필요합니다. 더 오래된 기준일·관측 자료가 최신 증거를 덮어쓰지 않습니다. 새 분석에서만 반영됩니다.
 CWE·EPSS 또는 고급 helper가 필요한 데이터를 찾지 못하면 `policyDataComplete=false`와
-억제할 수 없는 데이터 부족 경고를 남깁니다. 읽기 전용 수집기와 동기화 worker에만 별도 외부
-네트워크를 연결하며 일반 분석 worker는 캐시·반입 DB만 사용합니다.
+억제할 수 없는 데이터 부족 경고를 남깁니다. 제공 Compose의 모든 서비스는 내부망에서 실행되며
+분석 worker는 캐시·반입 DB만 사용합니다.
 
 공급원 계약: [FIRST EPSS API](https://api.first.org/epss/),
 [Maven Central 검색](https://central.sonatype.org/search/),
 [Go module proxy](https://go.dev/ref/mod#goproxy-protocol),
 [Go 철회 지시문](https://go.dev/ref/mod#retract).
 
-동기화로 원본 분석·정책·계층·태그·최신 표시가 바뀌면 해당 회차의 Grype 재분석을 자동 접수합니다.
-변경 없는 재수집은 작업을 추가하지 않습니다. 접수 요청은 DB에 보존되며, 대기열이 가득 차면
-다음 tick에 재시도하고 실행 중 분석이 있으면 완료 뒤 새 분석을 실행합니다. 동기화 이력의
-`nativeReanalysisRequested`·`nativeReanalysisEnqueued`로 접수량을 확인합니다. 과거 원본 분석은
-보존하지만 재분석 대기·실행 상태를 표시하므로 이를 새 Grype 완료 결과로 간주하지 않습니다.
-활성 원본의 명시적 재동기화는 자체 편집한 카탈로그를 원본 값으로 다시 맞춥니다.
-자체 값을 계속 유지하려면 해당 원본 동기화를 비활성화합니다. 정책의 로컬 수정 충돌은 계속 차단합니다.
-
 ## Collection 집계와 사내 취약점 DB
 
-설정의 **프로젝트 카탈로그**에서 부모 프로젝트의 Collection 방식을
+**설정 → 프로젝트 관리**에서 부모 프로젝트의 **Collection 집계 방식**을
 선택하고 지표를 조회합니다. 일반 프로젝트는 `NONE`, Collection은 아래 방식을 사용합니다.
 
 | 방식 | 선택 범위 |
@@ -607,7 +606,7 @@ CWE·EPSS 또는 고급 helper가 필요한 데이터를 찾지 못하면 `polic
 - 카탈로그 생성/수정의 `collectionLogic`, `collectionTag`: 설정. 수정 시 `expectedRevision` 필요.
 - 카탈로그 조회에는 `catalog.manage`, 변경에는 관리자 역할과 같은 권한·CSRF 검증이 필요합니다.
 
-설정의 **사내 취약점 DB**에서 내부 ID(예: `KODA-2026-001`) 또는 CVE ID, 제목·설명,
+**설정 → 취약점 데이터 → 자체 등록 취약점**에서 내부 ID(예: `KODA-2026-001`) 또는 CVE ID, 제목·설명,
 심각도·CVSS·CWE·별칭·참고 URL, 영향 패키지와 수정 버전을 작성합니다. 조회는 관리자와
 `metadata.view` 또는 `metadata.manage`, 작성은 관리자와 `metadata.manage`가 필요합니다. 초안은 분석에 사용하지 않고, 게시된 항목만 실제 Grype
 분석 결과에 합칩니다. DB 조회·버전 매칭은 오프라인이며 참고 URL이나 패키지 코드를 실행하지 않습니다.

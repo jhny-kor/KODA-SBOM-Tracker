@@ -125,6 +125,8 @@ def _native(operation, source, destination=None, *, limits=None, files=None):
             raise ArchiveError("archive decoder unavailable or resource/time limit exceeded") from exc
     if result.returncode or len(result.stdout) > 32 * 1024 * 1024:
         message = result.stderr.decode("utf-8", "replace").strip()[:1000]
+        if "Traceback (most recent call last)" in message:
+            message = ""  # never forward server paths or source lines to API clients
         raise ArchiveError(message or "archive decoder failed or exceeded its resource limit")
     try:
         return json.loads(result.stdout)
@@ -199,7 +201,13 @@ def _entries(source, kind):
                     raise ArchiveError("unsupported ZIP compression method")
                 yield Entry(member.orig_filename, member.file_size, member.is_dir())
     else:
-        with tarfile.open(source, "r:gz" if kind == "tar.gz" else "r:") as archive:
+        try:
+            archive = tarfile.open(source, "r:gz" if kind == "tar.gz" else "r:")
+        except tarfile.ReadError as exc:
+            # A bare .gz (e.g. sbom.cdx.json.gz) shares the gzip magic with TAR.GZ.
+            raise ArchiveError("compressed data is not a TAR archive; single .gz files are not supported, "
+                               "upload the SBOM file itself or a ZIP, TAR.GZ, TAR or 7Z archive") from exc
+        with archive:
             for member in archive:
                 if not (member.isfile() or member.isdir()):
                     raise ArchiveError("links and special files are not allowed")

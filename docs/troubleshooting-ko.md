@@ -48,7 +48,7 @@ cd "$TRACKER_ROOT"
 docker compose --env-file .env "${COMPOSE_FILES[@]}" ps
 curl -fsS http://127.0.0.1:8088/healthz
 curl -fsS http://127.0.0.1:8088/api/v1/healthz
-docker compose --env-file .env "${COMPOSE_FILES[@]}" logs --tail 100 portal-api portal-worker portal-data-updater portal-metadata-collector portal-project-sync
+docker compose --env-file .env "${COMPOSE_FILES[@]}" logs --tail 100 portal-api portal-worker portal-data-updater portal-metadata-collector
 ```
 
 gateway·web·API·분석 worker·데이터 updater·PostgreSQL을 각각 확인합니다. health 응답이
@@ -128,7 +128,7 @@ Tracker SBOM 경로의 Nginx 업로드 읽기와 API 전송 대기는 각 600초
 문자열 밖의 들여쓰기와 줄바꿈을 제거해 크기를 다시 확인합니다. 이때도 128 MiB를 넘는
 CycloneDX 1.6/1.7 UTF-8 JSON은 구성요소와 의존 관계를 항목별로 나눠 저장하고
 Grype로 순차 분석합니다. 업로드 원본과 SHA-256은 그대로 보관합니다. 다른 형식은
-일반 처리 경로의 128 MiB 한도를 따릅니다. KODA SBOM Maker의 대용량 결과를 등록할
+일반 처리 경로의 128 MiB 한도를 따릅니다. KODA BOM Kit의 대용량 결과를 등록할
 때는 `sbom.cdx.json` 또는 `sbom.cdx-1.7.json` 하나를 사용하세요.
 
 대용량 처리에는 기본 구성요소 50,000개, 의존 관계 항목 100,000개와 참조 500,000개,
@@ -280,9 +280,9 @@ docker exec koda-sbom-portal-api sh -c \
 전용 JSON은 생성 도구에서 지원 형식의 SBOM으로 내보냅니다.
 
 등록은 됐지만 분석 리비전에 `sbom format not recognized`가 표시되면, 2절의
-`grype version`으로 분석 워커의 버전을 확인합니다. Grype 0.109.1을 사용하는
-워커에 CycloneDX 1.7을 등록했다면 생성 도구에서 CycloneDX 1.6 JSON으로 다시
-내보내 등록합니다. [Grype 0.115.0의 CycloneDX 1.7 읽기 지원](https://github.com/anchore/grype/releases/tag/v0.115.0)
+`grype version`으로 분석 워커의 버전을 확인합니다. 현재 Tracker는 CycloneDX 1.7
+회차를 Grype에 넘길 때 1.6 형식으로 변환합니다. 그래도 이 오류가 나면 실행 중인
+API·worker 이미지가 이 변환을 포함한 버전인지 확인하고, 이전 이미지라면 갱신합니다. [Grype 0.115.0의 CycloneDX 1.7 읽기 지원](https://github.com/anchore/grype/releases/tag/v0.115.0)
 
 ## 6-6. 신규 LDAP 사용자가 승인 대기임
 

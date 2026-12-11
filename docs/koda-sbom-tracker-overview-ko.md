@@ -88,7 +88,7 @@ RU, OPatch 인벤토리와 수집 근거 SHA-256이 표시될 수 있습니다. 
 핵심 흐름은 다음과 같습니다.
 
 1. 사용자가 로그인하면 HttpOnly 세션과 역할 정책으로 화면·API 권한을 함께 판정합니다.
-2. 허용된 사용자가 서비스·환경을 선택하고 CycloneDX JSON/XML을 SBOM 회차로 업로드합니다.
+2. 허용된 사용자가 서비스·환경을 선택하고 CycloneDX JSON/XML, SPDX 2.3 JSON, NIS-SBOM CSV 또는 Excel 구성요소 목록을 SBOM 회차로 업로드합니다.
 3. Portal API가 입력과 회차를 검증하고, 분석 Worker가 Grype와 폐쇄망 취약점 데이터,
    KODA 정책 엔진으로 구성요소·취약점·정책 결과를 만듭니다. 원본 결과는
    보존하고 화면·집계·비교에는 CVE로 연결되는 결과만 동일하게 투영합니다.

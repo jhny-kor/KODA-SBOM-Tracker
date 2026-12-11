@@ -134,3 +134,29 @@ def test_valid_zip64_single_small_document(tmp_path):
         with archive.open("bom.json", "w", force_zip64=True) as output: output.write(b"{}")
     destination = tmp_path / "expanded"; destination.mkdir()
     assert extract_archive(path, destination)[0].read_bytes() == b"{}"
+
+
+@pytest.mark.parametrize("payload", [b'{"bomFormat":"CycloneDX"}', b"spdxVersion " * 100], ids=["short-json", "long-text"])
+def test_bare_gzip_is_refused_without_leaking_decoder_internals(tmp_path, payload):
+    import gzip
+    path = tmp_path / "sbom.cdx.json.gz"
+    path.write_bytes(gzip.compress(payload))
+    destination = tmp_path / "expanded"; destination.mkdir()
+    with pytest.raises(ArchiveError) as error:
+        extract_archive(path, destination)
+    assert "single .gz files are not supported" in str(error.value)
+    assert "Traceback" not in str(error.value) and str(tmp_path) not in str(error.value)
+    assert not any(destination.iterdir())
+
+
+def test_truncated_tar_gz_reports_a_generic_error(tmp_path):
+    import gzip
+    root = tmp_path / "source"; root.mkdir()
+    (root / "document.json").write_bytes(b"{}" * 4096)
+    raw = gzip.decompress(create_archive(root, tmp_path / "input.tar.gz").read_bytes())
+    path = tmp_path / "truncated.tar.gz"
+    path.write_bytes(gzip.compress(raw[:700]))
+    destination = tmp_path / "expanded"; destination.mkdir()
+    with pytest.raises(ArchiveError) as error:
+        extract_archive(path, destination)
+    assert "Traceback" not in str(error.value) and "koda_tracker" not in str(error.value)

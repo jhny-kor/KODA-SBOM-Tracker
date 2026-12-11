@@ -327,6 +327,9 @@ def main(arguments=None):
     except (ArchiveError, OSError, ValueError, TypeError, MemoryError) as exc:
         print(str(exc)[:1000] or "archive decoder exceeded its resource limit", file=sys.stderr)
         return 1
+    except Exception:  # corrupt streams raise TarError, EOFError, zlib.error, ...: no traceback
+        print("invalid or corrupt archive", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
