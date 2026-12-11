@@ -164,19 +164,25 @@ export async function fetchRunComponents(runId: string, page = 1, size = 10, q =
   return request<PageResult<ComponentSnapshot> & { removedTotal?: number }>(`/api/v1/sbom-runs/${encodeURIComponent(runId)}/components?${params}`);
 }
 
-export async function fetchRunFindings(runId: string, page = 1, size = 10, analysisId = ""): Promise<PageResult<Record<string, unknown>>> {
+export async function fetchRunFindings(runId: string, page = 1, size = 10, analysisId = "", q = "", signal?: AbortSignal): Promise<PageResult<Record<string, unknown>>> {
+  const term = q.trim().toLowerCase();
   if (previewMode) {
     const detail = await fetchRun(runId);
     const analysis = analysisId
       ? detail.analyses.find((item) => item.id === analysisId)
       : detail.analyses[0];
-    const findings = analysis?.findings || [];
+    const findings = (analysis?.findings || []).filter((finding) => !term ||
+      ["canonicalId", "id", "componentName", "component", "purl", "componentPurl"].some((field) => {
+        const value = finding[field];
+        return typeof value === "string" && value.toLowerCase().includes(term);
+      }));
     const start = (page - 1) * size;
     return { items: findings.slice(start, start + size), page, size, total: findings.length };
   }
   const params = new URLSearchParams({ page: String(page), size: String(size) });
   if (analysisId) params.set("analysisId", analysisId);
-  return request<PageResult<Record<string, unknown>>>(`/api/v1/sbom-runs/${encodeURIComponent(runId)}/findings?${params}`);
+  if (term) params.set("q", q.trim());
+  return request<PageResult<Record<string, unknown>>>(`/api/v1/sbom-runs/${encodeURIComponent(runId)}/findings?${params}`, { signal });
 }
 
 export interface JobSummary {

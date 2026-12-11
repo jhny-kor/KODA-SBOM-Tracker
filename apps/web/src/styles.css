@@ -695,7 +695,8 @@ select, input, textarea, .form-row > label, .workflow-form > label, .workflow-fo
 .component-inspector-table th:nth-child(5) { width: 24%; }
 .component-inspector-table td { vertical-align: middle; }
 .component-inspector-table .component-cpe-cell { white-space: normal; overflow-wrap: anywhere; }
-.component-inspector-table :is(.cpe-candidate-button, .secondary.component-correction-button) {
+.component-inspector-table :is(.cpe-candidate-button, .secondary.component-correction-button),
+.compatibility-compact-button.secondary {
   min-height: 24px;
   max-width: 100%;
   padding: 0 6px;
@@ -705,15 +706,40 @@ select, input, textarea, .form-row > label, .workflow-form > label, .workflow-fo
 }
 .finding-inspector-table { min-width: 1080px; }
 .finding-inspector-table td { white-space: normal; overflow-wrap: anywhere; }
+.finding-candidate-version { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.finding-candidate-version .scrolling-text { width: auto; }
+.finding-candidate-version button { flex: none; margin-inline-start: auto; white-space: nowrap; }
+.finding-candidate-version button[aria-expanded="true"] { border-color: var(--teal); color: var(--teal-dark); }
+.finding-candidate-version + .finding-candidate-version { margin-top: 4px; }
+.finding-compatibility { position: sticky; left: 0; max-width: min(100%, calc(100vw - 70px)); padding: 10px 12px; background: var(--surface); }
+.finding-compatibility-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.finding-compatibility-heading h4, .finding-compatibility p { margin: 0; }
+.finding-compatibility > p, .finding-compatibility-reference { margin-top: 8px; }
+.finding-compatibility-reference + .finding-compatibility-reference { border-top: 1px solid var(--border); padding-top: 8px; }
+.finding-compatibility ul { list-style: none; margin: 6px 0; padding: 0; }
+.finding-compatibility li { display: flex; align-items: baseline; gap: 8px; margin: 4px 0; }
+.finding-compatibility li .severity-pill { flex: 0 0 auto; }
+.compatibility-summary-card .run-detail-card-body > p { margin: 0 0 8px; }
+.compatibility-summary-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.compatibility-summary-filters [aria-pressed="true"] { color: var(--teal-dark); border-color: var(--teal); background: var(--teal-pale); }
+.compatibility-summary-card .compatibility-summary-table { table-layout: fixed; width: 100%; min-width: 760px; }
+.compatibility-summary-table th:nth-child(1) { width: 15%; }
+.compatibility-summary-table th:nth-child(2) { width: 23%; }
+.compatibility-summary-table th:nth-child(3), .compatibility-summary-table th:nth-child(4) { width: 10%; }
+.compatibility-summary-table th:nth-child(5) { width: 15%; }
+.compatibility-summary-table td { white-space: normal; overflow-wrap: anywhere; }
+.compatibility-summary-evidence { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.compatibility-summary-evidence button { flex: none; }
 .epss-evidence-stacked { display: grid; gap: 2px; }
-.finding-inspector-table th:nth-child(1) { width: 150px; }
-.finding-inspector-table th:nth-child(2) { width: 80px; }
-.finding-inspector-table th:nth-child(3) { width: 190px; }
-.finding-inspector-table th:nth-child(4), .finding-inspector-table th:nth-child(5) { width: 60px; }
-.finding-inspector-table th:nth-child(6) { width: 95px; }
-.finding-inspector-table th:nth-child(7) { width: 165px; }
-.finding-inspector-table th:nth-child(8) { width: 115px; }
-.finding-inspector-table th:nth-child(9) { width: 165px; }
+.finding-inspector-table th:nth-child(1) { width: 10.6898%; }
+.finding-inspector-table th:nth-child(2) { width: 7.36839%; }
+.finding-inspector-table th:nth-child(3) { width: 28.6716%; }
+.finding-inspector-table th:nth-child(4) { width: 6.0944%; }
+.finding-inspector-table th:nth-child(5) { width: 5.69761%; }
+.finding-inspector-table th:nth-child(6) { width: 8.72277%; }
+.finding-inspector-table th:nth-child(7) { width: 8.85633%; }
+.finding-inspector-table th:nth-child(8) { width: 16.2798%; }
+.finding-inspector-table th:nth-child(9) { width: 7.61929%; }
 
 .official-compatibility-panel, .official-compatibility-panel .tracker-panel-body {
   display: grid;

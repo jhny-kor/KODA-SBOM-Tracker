@@ -9,11 +9,13 @@ from fastapi.testclient import TestClient
 import pytest
 
 from koda_tracker.compatibility_bundle import parse_compatibility_bundle
-from koda_tracker.compatibility_data import matching_references
+from koda_tracker.compatibility_data import CompatibilityBundle, matching_references
 from koda_tracker import db as db_module
 from koda_tracker.main import app
+from koda_tracker.models import AnalysisRevision
+from sqlalchemy import select
 from test_compatibility_rpm import _rpm
-from test_suite_integrations import _login, _service, isolated_tracker  # noqa: F401
+from test_suite_integrations import COORDINATE, _login, _run, _service, isolated_tracker  # noqa: F401
 
 
 def descriptor(kind, path, url, raw):
@@ -181,3 +183,72 @@ def test_rpm_references_require_the_oracle_package_full_version_and_architecture
                           "pkg:rpm/redhat/zlib?arch=x86_64&distro=rhel-8.2",
                           "pkg:rpm/zlib?arch=x86_64", "pkg:rpm/oraclelinux/zlib?distro=ol-8.2"):
                 assert matching_references(db, "elf", wrong, versions) == {}
+
+
+def test_finding_candidate_precheck_uses_the_run_and_imported_declaration():
+    manifest, _ = example()
+    manifest["items"] = []
+    files = {}
+    for version, constraint in (("2.0", "[2.0]"), ("2.1", "[1.0]"), ("2.3", "2.0")):
+        path = f"files/candidate-{version}.pom"
+        pom = files[path] = f"""<project><groupId>org.example</groupId><artifactId>app-core</artifactId><version>{version}</version>
+          <dependencies><dependency><groupId>org.example</groupId><artifactId>gateway</artifactId>
+          <version>{constraint}</version></dependency><dependency><groupId>org.example</groupId>
+          <artifactId>optional-addon</artifactId><version>[9.0]</version><optional>true</optional>
+          </dependency></dependencies></project>""".encode()
+        manifest["items"].append({
+            "ecosystem": "maven", "package": "org.example:app-core", "version": version,
+            "files": [descriptor("pom", path, f"https://repo.maven.apache.org/maven2/org/example/app-core/{version}/app-core-{version}.pom", pom)],
+        })
+    with TestClient(app) as client:
+        headers = _login(client)
+        service = _service(client, headers)
+        environment = next(item["id"] for item in client.get("/api/v1/environments").json() if item["slug"] == "dev")
+        run = _run(client, headers, service, environment, "1.0", "CVE-2099-2001")
+        archive = make_archive(manifest, files)
+        imported = client.post("/api/v1/compatibility-data/import", headers=headers,
+                               files={"file": ("sample.tar.gz", archive, "application/gzip")})
+        assert imported.status_code == 200, imported.text
+        with db_module.SessionLocal() as db:
+            analysis = db.scalar(select(AnalysisRevision).where(AnalysisRevision.run_id == run))
+            finding = {**analysis.findings[0], "component": f"{COORDINATE}@1.0?type=jar", "bomRef": "core",
+                       "fixedIn": ["2.0", "2.1", "2.2", "2.3"]}
+            analysis.findings = [finding, {**finding, "id": "CVE-2099-2002", "canonicalId": "CVE-2099-2002",
+                                           "fixedIn": ["2.0", " 2.0 ", "-", "None", "x" * 256]}]
+            analysis_id = analysis.id
+            bundle = db.get(CompatibilityBundle, imported.json()["id"])
+            # Exercise archives stored before optional dependencies were projected.
+            items = deepcopy(bundle.items)
+            for dependency in items[1]["evidence"]["dependencies"]:
+                del dependency["optional"]
+            bundle.items = items
+            db.commit()
+
+        findings = client.get(f"/api/v1/sbom-runs/{run}/findings", params={"q": "2099-2001"}).json()["items"]
+        assert findings[0]["findingAnalysisId"] == analysis_id
+        endpoint = f"/api/v1/sbom-runs/{run}/findings/{findings[0]['findingIndex']}/compatibility"
+        for version, status in (("2.0", "conflict"), ("2.1", "conditions_met"), ("2.2", "insufficient"), ("2.3", "insufficient")):
+            response = client.get(endpoint, params={"analysisId": analysis_id, "version": version})
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert (result["status"], result["installedVersion"]) == (status, "1.0")
+            if version == "2.2":
+                assert result["references"] == []
+            else:
+                check, = result["references"][0]["checks"]
+                assert check["status"] == status and "gateway" in check["detail"]
+        assert client.get(endpoint, params={"analysisId": analysis_id, "version": "3.0"}).status_code == 422
+        assert client.get(endpoint, params={"analysisId": "unknown-revision", "version": "2.0"}).status_code == 404
+        summary_endpoint = f"/api/v1/sbom-runs/{run}/compatibility-summary"
+        summary = client.get(summary_endpoint, params={"analysisId": analysis_id})
+        assert summary.status_code == 200, summary.text
+        assert summary.json()["analysisId"] == analysis_id
+        items = summary.json()["items"]
+        assert [(row["candidateVersion"], row["status"]) for row in items] == [
+            ("2.0", "conflict"), ("2.2", "insufficient"), ("2.3", "insufficient"), ("2.1", "conditions_met"),
+        ]
+        assert items[0]["vulnerabilityIds"] == ["CVE-2099-2001", "CVE-2099-2002"]
+        assert items[0]["findingIndex"] == findings[0]["findingIndex"]
+        assert items[0]["reasons"] and "gateway" in items[0]["reasons"][0]
+        assert items[1]["reasons"] == [] and "반입 자료" in items[1]["message"]
+        assert client.get(summary_endpoint, params={"analysisId": "unknown-revision"}).status_code == 404

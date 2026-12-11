@@ -1,12 +1,14 @@
 """Authenticated storage for public reference material imported into Tracker."""
+from collections import defaultdict
 from datetime import UTC, datetime
 import hashlib
+import json
 import re
 from threading import BoundedSemaphore
 from urllib.parse import parse_qsl, urlsplit
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
-from sqlalchemy import DateTime, JSON, LargeBinary, String, column, func, select
+from sqlalchemy import DateTime, JSON, LargeBinary, String, case, cast, column, func, literal, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column, load_only
 
@@ -57,56 +59,100 @@ def _oracle_scope(coordinate: str):
 
 def matching_references(db: Session, ecosystem: str, coordinate: str, versions: set[str]) -> dict[str, list[dict]]:
     """Look up imported declarations for exact coordinates, with no external requests."""
-    if not versions or "#" in coordinate:
-        return {}
-    architecture = major = minor = None
+    target = ecosystem, coordinate
+    return matching_reference_groups(db, {target: versions}).get(target, {})
+
+
+def _version_key(ecosystem: str, version: str):
     if ecosystem == "maven":
-        package = coordinate.removeprefix("pkg:maven/").replace("/", ":", 1)
-        def version_key(value):
-            return value
-    elif ecosystem == "python":
-        package = coordinate.removeprefix("pkg:pypi/")
-        version_key = python_version_key
-    elif coordinate.startswith("pkg:rpm/") and (scope := _oracle_scope(coordinate)):
-        package, architecture, (major, minor) = scope
-        version_key = rpm_version_key
-    else:
-        return {}
-    expected = {version: version_key(version) for version in versions}
-    expected_keys = {key for key in expected.values() if key is not None}
-    if not expected_keys:
+        return version
+    if ecosystem == "python":
+        return python_version_key(version)
+    return rpm_version_key(version)
+
+
+def _reference_scope(ecosystem: str, coordinate: str):
+    if ecosystem == "maven":
+        return coordinate.removeprefix("pkg:maven/").replace("/", ":", 1), "", (None, None)
+    if ecosystem == "python":
+        return coordinate.removeprefix("pkg:pypi/"), "", (None, None)
+    return _oracle_scope(coordinate) if coordinate.startswith("pkg:rpm/") else None
+
+
+def matching_reference_groups(
+    db: Session, targets: dict[tuple[str, str], set[str]],
+) -> dict[tuple[str, str], dict[str, list[dict]]]:
+    """Query candidate declarations together while preserving version and distribution scope."""
+    scopes = defaultdict(list)
+    match_keys = set()
+    for target, versions in targets.items():
+        ecosystem, coordinate = target
+        if not versions or "#" in coordinate or not (scope := _reference_scope(ecosystem, coordinate)):
+            continue
+        package, architecture, distro = scope
+        aliases = defaultdict(list)
+        for version in versions:
+            if (key := _version_key(ecosystem, version)) is not None:
+                aliases[key].append(version)
+        if not aliases:
+            continue
+        scopes[(ecosystem, package, architecture)].append((target, distro, aliases))
+        match_keys.update((ecosystem, package, architecture, version)
+                          for version in (aliases if ecosystem == "maven" else ("",)))
+    if not match_keys:
         return {}
 
-    # Both supported databases expand JSON without loading archived bytes or unrelated packages.
-    expand = func.json_each if db.get_bind().dialect.name == "sqlite" else func.json_array_elements
+    # Pass the key set as one JSON value to avoid per-coordinate queries and SQL bind limits.
+    # Maven versions match exactly. Python and RPM versions are normalized below.
+    is_sqlite = db.get_bind().dialect.name == "sqlite"
+    expand = func.json_each if is_sqlite else func.json_array_elements
+    encoded_keys = json.dumps(list(match_keys))
+    key_parameter = encoded_keys if is_sqlite else cast(literal(encoded_keys, String), JSON)
+    keys = expand(key_parameter).table_valued(column("value", JSON)).c.value
     item = expand(CompatibilityBundle.items).table_valued(column("value", JSON), joins_implicitly=True).c.value
-    query = select(CompatibilityBundle.id, CompatibilityBundle.collected_at, item).where(
-        item["ecosystem"].as_string() == ecosystem, item["package"].as_string() == package)
-    if architecture:
-        query = query.where(item["architecture"].as_string() == architecture)
-    if ecosystem == "maven":
-        query = query.where(item["version"].as_string().in_(versions))
-    query = query.order_by(CompatibilityBundle.collected_at.desc(), CompatibilityBundle.imported_at.desc(),
-                           CompatibilityBundle.id.desc()).execution_options(yield_per=50)
-    hits: dict[object, list[dict]] = {}
-    seen: dict[object, set[str]] = {}
+    family = item["ecosystem"].as_string()
+    item_key = tuple_(family, item["package"].as_string(), func.coalesce(item["architecture"].as_string(), ""),
+                      case((family == "maven", item["version"].as_string()), else_=""))
+    query = (
+        select(CompatibilityBundle.id, CompatibilityBundle.collected_at, item)
+        .where(item_key.in_(select(*(keys[index].as_string() for index in range(4)))))
+        .order_by(CompatibilityBundle.collected_at.desc(), CompatibilityBundle.imported_at.desc(), CompatibilityBundle.id.desc())
+        .execution_options(yield_per=50)
+    )
+    hits = defaultdict(dict)
     for bundle_id, collected_at, reference in db.execute(query):
-        key = version_key(reference["version"])
-        if key not in expected_keys or len(hits.get(key, ())) >= 3:
-            continue
-        if architecture and major:
+        ecosystem = reference["ecosystem"]
+        architecture = reference.get("architecture") or ""
+        group = scopes[(ecosystem, reference["package"], architecture)]
+        version_key = _version_key(ecosystem, reference["version"])
+        if architecture:
             path = urlsplit(reference["files"][0]["url"]).path
             repo = re.match(r"/repo/OracleLinux/OL(\d+)/(?:([0-9]+)/)?", path)
-            if not repo or repo[1] != major or (minor and repo[2] != minor):
+        else:
+            repo = None
+        for target, (major, minor), aliases in group:
+            if version_key not in aliases:
                 continue
-        # A repeated bundle or a refreshed PyPI API response can contain the same artifact.
-        artifact = next(file for file in reference["files"] if file["kind"] != "pypi_release")
-        digest = artifact["sha256"]
-        if digest in seen.setdefault(key, set()):
-            continue
-        seen[key].add(digest)
-        hits.setdefault(key, []).append({**reference, "bundleId": bundle_id, "collectedAt": _utc_iso(collected_at)})
-    return {version: hits[key] for version, key in expected.items() if key in hits}
+            if major and (not repo or repo[1] != major or (minor and repo[2] != minor)):
+                continue
+            versions = hits[(target, version_key)]
+            if len(versions) >= 3:
+                continue
+            # PyPI release metadata may be refreshed without a change to the wheel.
+            digest = next(file["sha256"] for file in reference["files"] if file["kind"] != "pypi_release")
+            if digest not in versions:
+                versions[digest] = {**reference, "bundleId": bundle_id, "collectedAt": _utc_iso(collected_at)}
+
+    result = {}
+    for group in scopes.values():
+        for target, _, aliases in group:
+            matches = {}
+            for key, versions in aliases.items():
+                if artifacts := hits.get((target, key)):
+                    matches.update(dict.fromkeys(versions, list(artifacts.values())))
+            if matches:
+                result[target] = matches
+    return result
 
 
 def _utc_iso(timestamp: datetime) -> str:

@@ -115,7 +115,7 @@ def test_authenticated_upload_idempotency_and_artifact_round_trip() -> None:
                     state=JobState.COMPLETED,
                     findings=[
                         {"canonicalId": "CVE-2026-0001", "severity": "critical", "component": "demo@1.0"},
-                        {"canonicalId": "CVE-2026-0002", "severity": "medium", "component": "demo@1.0"},
+                        {"canonicalId": "CVE-2026-0002", "severity": "medium", "component": "helper@1.0", "componentName": "Demo Helper"},
                     ],
                     policies=[],
                 )
@@ -128,6 +128,18 @@ def test_authenticated_upload_idempotency_and_artifact_round_trip() -> None:
         assert findings.status_code == 200
         assert findings.json()["total"] == 2
         assert findings.json()["items"][0]["canonicalId"] == "CVE-2026-0002"
+        for term in (" cve-2026-0002 ", "demo helper"):
+            filtered = client.get(
+                f"/api/v1/sbom-runs/{first.json()['runId']}/findings",
+                params={"q": term, "size": 1},
+            )
+            assert filtered.status_code == 200
+            assert filtered.json()["total"] == 1
+            assert filtered.json()["items"][0]["canonicalId"] == "CVE-2026-0002"
+        no_matches = client.get(f"/api/v1/sbom-runs/{first.json()['runId']}/findings", params={"q": "unmatched"})
+        assert no_matches.status_code == 200
+        assert no_matches.json()["total"] == 0
+        assert no_matches.json()["items"] == []
 
         audits = client.get("/api/v1/audit-events", params={"q": "sbom.upload", "page": 2, "size": 1})
         assert audits.status_code == 200

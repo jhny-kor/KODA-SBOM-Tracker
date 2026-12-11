@@ -36,6 +36,8 @@ from .identity_suggestions import router as identity_suggestions_router
 from .shared_ai import KodaFindingReviewRequest, KodaSummaryFacts, comparison_briefing, review_koda_finding, router as ai_router, summarize_koda_facts
 from .upgrade_batches import router as upgrade_batches_router
 from .compatibility_data import router as compatibility_data_router
+from .compatibility_data import can_view_references
+from .upgrade_precheck import check_upgrade_candidate, finding_versions, summarize_upgrade_candidates
 from .compatibility_sources import MAX_ARCHIVE_BYTES as MAX_COMPATIBILITY_ARCHIVE_BYTES
 from .config import get_settings, session_cookie_name
 from .comparison import compare_components, compare_records
@@ -2583,6 +2585,7 @@ def get_run_findings(
     analysis_id: str | None = Query(default=None, alias="analysisId"),
     page: int = Query(default=1, ge=1),
     size: int = Query(default=10, ge=1, le=100),
+    q: Annotated[str, Query(max_length=512)] = "",
     db: Session = Depends(get_db),
     _=Depends(require_permission("runs.view")),
 ) -> dict:
@@ -2592,15 +2595,67 @@ def get_run_findings(
     if analysis_id:
         query = query.where(AnalysisRevision.id == analysis_id)
     analysis = db.scalar(query.order_by(AnalysisRevision.sequence.desc()).limit(1))
-    findings = sorted(project_cve_findings(analysis.findings if analysis else []), key=_finding_sort_key)
+    findings = [
+        {**finding, "findingIndex": index}
+        for index, finding in enumerate(project_cve_findings(analysis.findings if analysis else []))
+    ]
+    term = q.strip().casefold()
+    if term:
+        fields = ("canonicalId", "id", "componentName", "component", "purl", "componentPurl")
+        findings = [finding for finding in findings if any(
+            isinstance(value, str) and term in value.casefold()
+            for value in (finding.get(field) for field in fields)
+        )]
+    findings.sort(key=_finding_sort_key)
     start = (page - 1) * size
     return {
         "analysisId": analysis.id if analysis else None,
-        "items": findings[start:start + size],
+        "items": [{**finding, "findingAnalysisId": analysis.id} for finding in findings[start:start + size]] if analysis else [],
         "page": page,
         "size": size,
         "total": len(findings),
     }
+
+
+def _findings_for_compatibility(db, user, run_id, analysis_id):
+    if not can_view_references(db, user):
+        raise HTTPException(403, "호환성 자료를 조회할 권한이 없습니다")
+    analysis = db.scalar(select(AnalysisRevision).where(
+        AnalysisRevision.id == analysis_id, AnalysisRevision.run_id == run_id,
+        AnalysisRevision.state == JobState.COMPLETED,
+    ))
+    if analysis is None:
+        raise HTTPException(404, "이 회차의 완료된 분석을 찾을 수 없습니다")
+    return project_cve_findings(analysis.findings)
+
+
+@app.get("/api/v1/sbom-runs/{run_id}/compatibility-summary")
+def get_compatibility_summary(
+    run_id: str,
+    analysis_id: str = Query(alias="analysisId", min_length=1, max_length=36),
+    db: Session = Depends(get_db),
+    user=Depends(require_permission("runs.view")),
+) -> dict:
+    findings = _findings_for_compatibility(db, user, run_id, analysis_id)
+    return {"analysisId": analysis_id, "items": summarize_upgrade_candidates(db, run_id, findings)}
+
+
+@app.get("/api/v1/sbom-runs/{run_id}/findings/{finding_index}/compatibility")
+def get_finding_compatibility(
+    run_id: str,
+    finding_index: int,
+    analysis_id: str = Query(alias="analysisId", min_length=1, max_length=36),
+    version: str = Query(min_length=1, max_length=255),
+    db: Session = Depends(get_db),
+    user=Depends(require_permission("runs.view")),
+) -> dict:
+    findings = _findings_for_compatibility(db, user, run_id, analysis_id)
+    if not 0 <= finding_index < len(findings):
+        raise HTTPException(404, "완료된 분석에서 취약점 결과를 찾을 수 없습니다")
+    finding = findings[finding_index]
+    if version not in finding_versions(finding):
+        raise HTTPException(422, "해당 취약점에 기록된 제안 버전을 선택하세요")
+    return check_upgrade_candidate(db, run_id, finding, version)
 
 
 @app.get("/api/v1/sbom-runs/{run_id}/policy-violations")

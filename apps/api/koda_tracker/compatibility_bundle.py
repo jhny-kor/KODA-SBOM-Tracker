@@ -80,7 +80,7 @@ def _tar_files(raw: bytes) -> dict[str, bytes]:
     return files
 
 
-def _maven(item: EvidenceItem, pom: bytes) -> dict:
+def maven_declaration(package: str, release: str, pom: bytes) -> dict:
     root = ElementTree.fromstring(pom)
     if root.tag not in ("project", f"{_MAVEN_NS}project"):
         raise ValueError("Maven POM 프로젝트 형식을 확인할 수 없습니다")
@@ -93,7 +93,7 @@ def _maven(item: EvidenceItem, pom: bytes) -> dict:
     parent = root.find(ns + "parent")
     group = text(root, "groupId") or text(parent, "groupId")
     version = text(root, "version") or text(parent, "version")
-    if f"{group}:{text(root, 'artifactId')}" != item.package or version != item.version:
+    if f"{group}:{text(root, 'artifactId')}" != package or version != release:
         raise ValueError("Maven POM의 패키지 또는 버전이 선언과 다릅니다")
     properties = root.find(ns + "properties")
     compiler = {key: value for key in ("java.version", "maven.compiler.release", "maven.compiler.source", "maven.compiler.target")
@@ -104,7 +104,9 @@ def _maven(item: EvidenceItem, pom: bytes) -> dict:
     def project(entries):
         return [{"package": f"{text(node, 'groupId')}:{text(node, 'artifactId')}",
                  "version": text(node, "version"), "scope": text(node, "scope"),
-                 "type": text(node, "type")} for node in entries[:_MAX_FIELDS]]
+                 "type": text(node, "type"), "optional": text(node, "optional"),
+                 "classifier": text(node, "classifier"),
+                 "hasExclusions": node.find(ns + "exclusions") is not None} for node in entries[:_MAX_FIELDS]]
 
     return {"compiler": compiler, "dependencies": project(dependencies), "dependencyCount": len(dependencies),
             "managedDependencies": project(managed), "managedDependencyCount": len(managed),
@@ -165,7 +167,7 @@ def _item_projection(item: EvidenceItem, files: dict[str, bytes]) -> dict:
         pom = roles["pom"]
         if pom.url != maven_pom_url(item.package, item.version):
             raise ValueError("Maven Central의 지정 좌표 URL만 사용할 수 있습니다")
-        evidence = _maven(item, files[pom.path])
+        evidence = maven_declaration(item.package, item.version, files[pom.path])
     elif item.ecosystem == "python":
         release, wheel = roles["pypi_release"], roles["wheel"]
         if release.url != pypi_release_url(item.package, item.version) or canonical_python_name(item.package) != item.package:

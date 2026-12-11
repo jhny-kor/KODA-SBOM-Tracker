@@ -1,7 +1,9 @@
 import ComponentAddForm from "./ComponentAddForm";
 import { FormFeedback, type FormFeedbackValue } from "./FormFeedback";
 import ComponentInspectorRow from "./ComponentInspectorRow";
+import { CompatibilitySummaryCard } from "./CompatibilitySummaryCard";
 import { DetailPagination } from "./DetailPagination";
+import { FindingCompatibility, type CompatibilitySelection } from "./FindingCompatibility";
 import { RunDetailCard } from "./RunDetailCard";
 import { ResizableTable } from "./ResizableTable";
 import { Fragment, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
@@ -186,8 +188,7 @@ function cvssScore(record: Record<string, unknown>) {
 
 function fixedInValues(record: Record<string, unknown>) {
   const value = record.fixedIn;
-  const versions = Array.isArray(value) ? value.filter(Boolean).map(String) : value ? [String(value)] : [];
-  return versions.length ? versions : ["-"];
+  return [...new Set((Array.isArray(value) ? value : [value]).filter(Boolean).map(value => String(value).trim()).filter(Boolean))];
 }
 
 function redactSha256(value: unknown): unknown {
@@ -809,6 +810,13 @@ function RunDetail({ run, onClose, onChanged, username, onOpenLibrary,
   const [componentPageSize, setComponentPageSize] = useState(10);
   const [findingPage, setFindingPage] = useState(1);
   const [findingPageSize, setFindingPageSize] = useState(10);
+  const [findingQuery, setFindingQuery] = useState("");
+  const [compatibilitySelection, setCompatibilitySelection] = useState<CompatibilitySelection>();
+  const compatibilityId = useId();
+  const [findingSearchPage, setFindingSearchPage] = useState(1);
+  const [findingSearch, setFindingSearch] = useState<{
+    key: string; result?: { items: Record<string, unknown>[]; total: number }; error?: string;
+  }>();
   const [componentResult, setComponentResult] = useState({
     items: [] as ComponentSnapshot[], total: 0, removedTotal: 0, showingRemoved: false,
   });
@@ -816,6 +824,10 @@ function RunDetail({ run, onClose, onChanged, username, onOpenLibrary,
   const deferredComponentQuery = useDeferredValue(componentQuery.trim());
   const latestAnalysis = latestAnalysisRevision(detail?.analyses);
   const latestAnalysisId = latestAnalysis?.id || "";
+  const current = detail || run;
+  const findingsAvailable = analysisAvailable(current);
+  const findingTerm = findingQuery.trim();
+  const findingSearchKey = JSON.stringify([latestAnalysisId, findingSearchPage, findingPageSize, findingTerm]);
   useEffect(() => {
     let cancelled = false;
     void fetchRun(run.id).then((result) => { if (!cancelled) setDetail(result);}).catch((error) => { if (!cancelled) setMessage(error instanceof Error ? error.message : "회차 상세를 불러오지 못했습니다.", "alert");});
@@ -844,6 +856,20 @@ function RunDetail({ run, onClose, onChanged, username, onOpenLibrary,
       .catch((error) => { if (!cancelled) setMessage(error instanceof Error ? error.message : "취약점을 불러오지 못했습니다.", "alert"); });
     return () => { cancelled = true; };
   }, [findingPage, findingPageSize, latestAnalysisId, run.id, setMessage]);
+  useEffect(() => {
+    if (!findingsAvailable || !findingTerm) return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => {
+      void fetchRunFindings(run.id, findingSearchPage, findingPageSize, latestAnalysisId, findingTerm, controller.signal)
+        .then((result) => {
+          if (!controller.signal.aborted) setFindingSearch({ key: findingSearchKey, result });
+        })
+        .catch((error) => {
+          if (!controller.signal.aborted) setFindingSearch({ key: findingSearchKey, error: error instanceof Error ? error.message : "취약점 검색에 실패했습니다." });
+        });
+    }, 200);
+    return () => { window.clearTimeout(timeout); controller.abort(); };
+  }, [findingsAvailable, findingTerm, findingSearchKey, findingSearchPage, findingPageSize, latestAnalysisId, run.id]);
   async function runAction(action: () => Promise<unknown>, success: string) {
     setBusy(true); setMessage("");
     try { await action(); const refreshed = await fetchRun(run.id); setDetail(refreshed); setMessage(success); onChanged();} catch (error) { setMessage(error instanceof Error ? error.message : "작업에 실패했습니다", "alert");} finally { setBusy(false);}
@@ -855,19 +881,22 @@ function RunDetail({ run, onClose, onChanged, username, onOpenLibrary,
     catch (error) { setMessage(error instanceof Error ? error.message : "회차 삭제에 실패했습니다", "alert"); }
     finally { setBusy(false); }
   }
-  const current = detail || run;
   const workbookMetadata = detail?.workbookMetadata;
   const scheduled = current.source === "scheduled";
   const sourceMetadata = current.sourceMetadata || {};
   const loadingComponentView = componentResult.showingRemoved !== showRemovedComponents;
   const components = loadingComponentView ? [] : componentResult.items;
   const canCorrectComponent = !previewMode && current.state !== "archived" && can("runs.view");
-  const findings = analysisAvailable(current) ? findingResult.items : [];
+  const findings = findingsAvailable ? findingResult.items : [];
+  const canCheckCompatibility = !previewMode && Boolean(latestAnalysisId) && (can("metadata.view") || can("metadata.manage"));
+  const searchResponse = findingsAvailable && findingSearch?.key === findingSearchKey ? findingSearch : undefined;
+  const shownFindings = findingTerm ? searchResponse?.result?.items ?? [] : findings;
+  const shownFindingTotal = findingTerm ? searchResponse?.result?.total ?? 0 : findingResult.total;
   const showCompletedRunTools = !previewMode && current.state === "completed" && can("runs.view");
   const componentPageCount = Math.max(1, Math.ceil(componentResult.total / componentPageSize));
   const currentComponentPage = Math.min(componentPage, componentPageCount);
-  const findingPageCount = Math.max(1, Math.ceil(findingResult.total / findingPageSize));
-  const currentFindingPage = Math.min(findingPage, findingPageCount);
+  const findingPageCount = Math.max(1, Math.ceil(shownFindingTotal / findingPageSize));
+  const currentFindingPage = Math.min(findingTerm ? findingSearchPage : findingPage, findingPageCount);
   return (<div className="drawer-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="detail-modal" role="dialog" aria-modal="true" aria-labelledby="run-detail-title"><header><div><ScrollingText>{current.service.name}</ScrollingText><h2 id="run-detail-title"><ScrollingText>{`${current.releaseVersion} · ${current.roundNumber}차`}</ScrollingText></h2></div><button type="button" className="icon-button" aria-label="회차 상세 닫기" onClick={onClose}><Icon name="close" /></button></header>
     <div className="detail-status"><span className={`state ${current.state}`}>{stateLabel(current.state)}</span><span>{scheduled ? "스케줄 점검" : "수동/API 점검"}</span><span className="detail-environment"><ScrollingText>{current.environment.name}</ScrollingText></span><span>CycloneDX {current.specVersion}</span></div>
     <section className="run-detail-group" aria-labelledby="run-detail-summary"><h3 id="run-detail-summary">회차 정보</h3>
@@ -954,9 +983,61 @@ function RunDetail({ run, onClose, onChanged, username, onOpenLibrary,
     </div>
     {!loadingComponentView && <DetailPagination total={componentResult.total} page={currentComponentPage} pageSize={componentPageSize} onPage={setComponentPage} onPageSize={(size) => { setComponentPageSize(size); setComponentPage(1); }} />}
     </RunDetailCard>
-    <RunDetailCard title={`취약점 검사기 (${analysisAvailable(current) ? findingResult.total.toLocaleString() : "미평가"})`}>
-    <div className="table-scroll"><ResizableTable className="finding-inspector-table"><thead><tr><th>취약점 ID</th><th>심각도</th><th>구성요소</th><th>CVSS</th><th>KEV</th><th>CWE</th><th>EPSS</th><th>제안 버전</th><th>VEX 검토</th></tr></thead><tbody>{findings.map((finding, index) => { const severity = String(finding.severity || "unknown"); return (<tr key={`${String(finding.canonicalId || finding.id || "finding")}-${(currentFindingPage - 1) * findingPageSize + index}`}><td className="mono">{String(finding.canonicalId || finding.id || "식별자 없음")}{finding.sourceKind === "private_vulnerability" && <small className="workflow-id"><ScrollingText>{["사내 취약점", finding.title, finding.description].filter(Boolean).join(" · ")}</ScrollingText></small>}</td><td><span className={`severity-pill ${severityClass(severity)}`}>{severityLabel(severity)}</span></td><td className="mono"><ScrollingText>{String(finding.componentName || finding.component || "-")}</ScrollingText><OracleHomeEvidence value={finding.oracleHomeEvidence} /></td><td>{cvssScore(finding)}</td><td>{finding.kev ? "KEV" : "-"}</td><td>{Array.isArray(finding.cwes) && finding.cwes.length ? [...new Set(finding.cwes.map(String))].map(value => <ScrollingText key={value}>{`CWE-${value}`}</ScrollingText>) : "확인 안 됨"}</td><td><EpssEvidence finding={finding} stacked /></td><td>{fixedInValues(finding).map((version, versionIndex) => <ScrollingText key={versionIndex}>{version}</ScrollingText>)}</td><td>{finding.vex && typeof finding.vex === "object" ? <span title={String((finding.vex as Record<string, unknown>).detail || "")}>{(finding.vex as Record<string, unknown>).suppressed ? "승인된 영향 없음·오탐 (원시 발견 보존)" : `승인된 ${String((finding.vex as Record<string, unknown>).state || "검토")}`}</span> : "미검토"}</td></tr>);})}{!findings.length && (<tr><td colSpan={9}>{analysisAvailable(current) ? "취약점 결과가 없습니다." : analysisUnavailableReason(current)}</td></tr>)}</tbody></ResizableTable></div><DetailPagination total={findingResult.total} page={currentFindingPage} pageSize={findingPageSize} onPage={setFindingPage} onPageSize={(size) => { setFindingPageSize(size); setFindingPage(1); }} />
+    <RunDetailCard title={`취약점 검사기 (${findingsAvailable ? findingResult.total.toLocaleString() : "미평가"})`} actions={
+      <label className="detail-search"><Icon name="search" /><input type="search" aria-label="취약점 검색"
+        value={findingQuery} maxLength={512} disabled={!findingsAvailable} placeholder="취약점 ID, 구성요소 검색"
+        onChange={(event) => { setFindingQuery(event.target.value); setFindingSearchPage(1); }} /></label>
+    }>
+    <div className="table-scroll" role="region" aria-label="취약점 표 가로 스크롤" tabIndex={0}>
+      <ResizableTable className="finding-inspector-table">
+        <thead><tr><th>취약점 ID</th><th>심각도</th><th>구성요소</th><th>CVSS</th><th>KEV</th><th>CWE</th><th>EPSS</th><th>제안 버전</th><th>VEX 검토</th></tr></thead>
+        <tbody>{shownFindings.map((finding, index) => {
+          const severity = String(finding.severity || "unknown");
+          const identifier = String(finding.canonicalId || finding.id || "식별자 없음");
+          const findingIndex = finding.findingAnalysisId === latestAnalysisId && typeof finding.findingIndex === "number"
+            ? finding.findingIndex : undefined;
+          const versions = fixedInValues(finding);
+          const selectedVersion = canCheckCompatibility && compatibilitySelection?.analysisId === latestAnalysisId
+            && compatibilitySelection.findingIndex === findingIndex && versions.includes(compatibilitySelection.version)
+            ? compatibilitySelection.version : undefined;
+          const vex = finding.vex && typeof finding.vex === "object" ? finding.vex as Record<string, unknown> : undefined;
+          return <Fragment key={findingIndex ?? `${identifier}-${index}`}>
+            <tr>
+              <td className="mono">{identifier}{finding.sourceKind === "private_vulnerability" && <small className="workflow-id">
+                <ScrollingText>{["사내 취약점", finding.title, finding.description].filter(Boolean).join(" · ")}</ScrollingText>
+              </small>}</td>
+              <td><span className={`severity-pill ${severityClass(severity)}`}>{severityLabel(severity)}</span></td>
+              <td className="mono"><ScrollingText>{String(finding.componentName || finding.component || "-")}</ScrollingText><OracleHomeEvidence value={finding.oracleHomeEvidence} /></td>
+              <td>{cvssScore(finding)}</td><td>{finding.kev ? "KEV" : "-"}</td>
+              <td>{Array.isArray(finding.cwes) && finding.cwes.length ? [...new Set(finding.cwes.map(String))].map(value => <ScrollingText key={value}>{`CWE-${value}`}</ScrollingText>) : "확인 안 됨"}</td>
+              <td><EpssEvidence finding={finding} stacked /></td>
+              <td>{versions.length ? versions.map(version => <div key={version} className="finding-candidate-version">
+                <ScrollingText>{version}</ScrollingText>
+                {canCheckCompatibility && findingIndex !== undefined && version !== "-" && version !== "None" &&
+                  <button type="button" className="secondary compact compatibility-compact-button" aria-label={`${identifier} ${version} 호환성 확인`}
+                    aria-expanded={selectedVersion === version} aria-controls={selectedVersion === version ? compatibilityId : undefined}
+                    onClick={() => setCompatibilitySelection(selectedVersion === version ? undefined : { analysisId: latestAnalysisId, findingIndex, version })}>
+                    호환성 확인
+                  </button>}
+              </div>) : "-"}</td>
+              <td>{vex ? <span title={String(vex.detail || "")}>{vex.suppressed ? "승인된 영향 없음·오탐 (원시 발견 보존)" : `승인된 ${String(vex.state || "검토")}`}</span> : "미검토"}</td>
+            </tr>
+            {selectedVersion && compatibilitySelection && <tr><td colSpan={9}>
+              <FindingCompatibility key={selectedVersion} id={compatibilityId} runId={current.id} selection={compatibilitySelection} />
+            </td></tr>}
+          </Fragment>;
+        })}{!shownFindings.length && <tr><td colSpan={9}>
+      {!findingsAvailable ? analysisUnavailableReason(current)
+        : searchResponse?.error ? <span role="alert">{searchResponse.error}</span>
+        : findingTerm ? (searchResponse ? "검색 조건에 맞는 취약점이 없습니다." : "취약점을 검색하는 중입니다.")
+        : "취약점 결과가 없습니다."}
+    </td></tr>}</tbody></ResizableTable></div>
+    <DetailPagination total={shownFindingTotal} page={currentFindingPage} pageSize={findingPageSize}
+      onPage={findingTerm ? setFindingSearchPage : setFindingPage}
+      onPageSize={(size) => { setFindingPageSize(size); setFindingPage(1); setFindingSearchPage(1); }} />
     </RunDetailCard>
+    {findingsAvailable && canCheckCompatibility && <CompatibilitySummaryCard
+      key={`${current.id}:${latestAnalysisId}`} runId={current.id} analysisId={latestAnalysisId} />}
     {showCompletedRunTools && analysisAvailable(current) && <RunDetailCard title="공통 AI 분석 요약"><TrackerAISummary key={`ai-${current.id}`} runId={current.id} /></RunDetailCard>}
     <NativePolicyResult result={current} runId={current.id} inRunDetail />
     <SbomQualityPanel runId={current.id} analysisId={latestAnalysisId} canRerun={can("analysis.create")} canViewProfiles={can("policies.view") || can("policies.manage")} canManage={can("policies.manage")} archived={current.state === "archived"} />
@@ -1453,7 +1534,7 @@ function GuidePage() {
       <div className="guide-card-grid">
         <article><h3>대시보드</h3><p>등록된 SBOM을 기준으로 구성요소 수, 취약 구성요소 추이, 심각도와 KEV 현황을 확인합니다. 실제 서버에 배포된 버전은 배포 기록과 함께 확인합니다.</p></article>
         <article><h3>SBOM 회차</h3><p>서비스·환경·릴리스별 원본과 분석 이력을 확인합니다. 분석 대기나 실패가 표시되면 회차 상세에서 상태와 원인을 확인합니다.</p></article>
-        <article><h3>취약점 분석</h3><p>취약점에 해당하는 구성요소와 버전을 확인하고, 자료가 있으면 CVSS·KEV·EPSS·CWE와 수정 버전 후보를 검토합니다.</p></article>
+        <article><h3>취약점 분석</h3><p>회차 상세의 취약점 검사기에서 취약점 ID나 구성요소로 검색합니다. 열 제목 사이의 구분선으로 너비를 조절하고, 회차를 다시 열면 기본 너비 비율로 돌아갑니다.</p><p>제안 버전 옆 <strong>호환성 확인</strong>을 누르면 현재 SBOM과 반입 자료를 대조합니다. 검사기 아래 <strong>호환성 전체 검토</strong>에서 이 회차의 제안 버전을 모아 보고 판정별로 좁혀봅니다.</p></article>
         <article><h3>회차 비교</h3><p>두 회차 사이의 구성요소, CVE 취약점과 정책 결과 차이를 비교합니다.</p></article>
         <article><h3>운영 설정</h3><p>서비스·환경, 사용자 승인, 역할별 권한, 취약점 데이터, 감사 로그와 외부 연동을 관리합니다.</p></article>
         <article><h3>감사와 이력</h3><p>업로드, 분석, 로그인, 관리 작업을 감사 로그로 확인하고 권한이 있는 관리자는 Excel 호환 CSV로 내려받을 수 있습니다.</p></article>
