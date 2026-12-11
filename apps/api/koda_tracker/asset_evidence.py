@@ -6,7 +6,8 @@ import json
 from collections.abc import Callable
 
 PREFIX = "koda:asset:"
-KINDS = {"device", "firmware", "device-driver", "application", "library", "container", "operating-system"}
+KINDS = {"device", "firmware", "device-driver", "application", "library", "container", "operating-system",
+         "cryptographic-asset"}
 
 
 def _text(value, field, limit=1024):
@@ -35,7 +36,8 @@ def apply_spdx_asset(package, component):
     kind = _text(asset.get("kind"), "kind")
     if not identity or _spdx_id(identity) != component["bom-ref"]:
         raise ValueError("KODA asset identity conflicts with SPDX package")
-    purpose = {"device-driver": "OTHER", "operating-system": "OPERATING_SYSTEM"}.get(kind, kind.upper())
+    purpose = {"device-driver": "OTHER", "cryptographic-asset": "OTHER",
+               "operating-system": "OPERATING_SYSTEM"}.get(kind, kind.upper())
     if kind not in KINDS or package.get("primaryPackagePurpose") != purpose:
         raise ValueError("KODA asset kind conflicts with SPDX purpose")
     for key, target in (("name", "name"), ("version", "version"), ("purl", "purl"), ("cpe", "cpe")):

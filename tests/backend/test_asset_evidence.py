@@ -14,7 +14,7 @@ def spdx_id(value):
 def package(identity, kind, parent=""):
     asset = {"id": identity, "kind": kind, "name": identity, "version": "1.0", "parentId": parent,
              "source": "test", "properties": {"applicationState": "Staged", "storedVersion": "2.0"}}
-    purpose = {"device-driver": "OTHER", "operating-system": "OPERATING_SYSTEM"}.get(kind, kind.upper())
+    purpose = {"device-driver": "OTHER", "cryptographic-asset": "OTHER", "operating-system": "OPERATING_SYSTEM"}.get(kind, kind.upper())
     return {"SPDXID": spdx_id(identity), "name": identity, "versionInfo": "1.0", "primaryPackagePurpose": purpose,
             "downloadLocation": "NOASSERTION", "comment": "koda:asset:" + json.dumps(asset)}
 
@@ -22,9 +22,10 @@ def package(identity, kind, parent=""):
 def test_spdx_driver_and_os_evidence_retained():
     doc = {"spdxVersion": "SPDX-2.3", "SPDXID": "SPDXRef-DOCUMENT", "dataLicense": "CC0-1.0", "name": "test",
            "documentNamespace": "https://example.invalid/test", "creationInfo": {"created": "2026-11-18T00:00:00Z", "creators": ["Tool: test"]},
-           "packages": [package("board", "device"), package("driver", "device-driver", "board"), package("os", "operating-system")]}
+           "packages": [package("board", "device"), package("driver", "device-driver", "board"), package("os", "operating-system"),
+                        package("host-key", "cryptographic-asset")]}
     out = to_cyclonedx(doc)
-    assert [row["type"] for row in out["components"]] == ["device", "device-driver", "operating-system"]
+    assert [row["type"] for row in out["components"]] == ["device", "device-driver", "operating-system", "cryptographic-asset"]
     props = {p["name"]: p["value"] for p in out["components"][1]["properties"]}
     assert props["koda:asset:parent-id"] == spdx_id("board")
     assert props["koda:asset:original-parent-id"] == "board"
@@ -49,6 +50,19 @@ def test_conflicting_asset_comment_rejected():
 def test_invalid_properties_rejected(props):
     with pytest.raises(ValueError):
         validate_asset_properties({"components": [{"bom-ref": "a", "type": "firmware", "properties": props}]})
+
+
+def test_cyclonedx_cryptographic_asset_accepted():
+    # KODA 0.1.9+ records SSH host keys and certificates as CycloneDX 1.6 cryptographic assets.
+    validate_asset_properties({"components": [{"bom-ref": "k", "type": "cryptographic-asset",
+                                               "properties": [{"name": "koda:asset:source", "value": "etc/ssh/ssh_host_rsa_key.pub"}]}]})
+
+
+def test_spdx_cryptographic_asset_needs_other_purpose():
+    pkg = package("host-key", "cryptographic-asset") | {"primaryPackagePurpose": "LIBRARY"}
+    component = {"bom-ref": pkg["SPDXID"], "name": "host-key", "version": "1.0", "properties": []}
+    with pytest.raises(ValueError, match="purpose"):
+        apply_spdx_asset(pkg, component)
 
 
 def test_cyclonedx_keeps_reported_states():
