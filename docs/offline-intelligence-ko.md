@@ -49,6 +49,7 @@ CVE-2021-44228,0.94,0.99
 | `cwe` | CWE Catalog XML의 Weakness. Category/View는 약점으로 가져오지 않음 |
 | `spdx` | SPDX license-list-data의 `licenses.json` 및 `exceptions.json`. 라이선스·예외 ID, 폐기 여부·이름을 보존. 법적 호환성 판정은 수행하지 않음 |
 | `package-metadata` | 기존 `koda-package-metadata-v1` 내보내기 JSON. PURL·현재 버전과 원래 관측·만료 시각을 보존 |
+| `kisa` | KISA 보호나라 [취약점 정보](https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000302&menuNo=205023) 전체와 [보안공지](https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000133&menuNo=205020) 2010년 이후 게시물. 게시판별 `koda-kisa-boho-v1` 스냅샷에 게시글 본문 HTML을 보존하고, CVE가 있는 게시물만 CVE·CVSS 표·제품·영향 버전·해결 버전 표로 정규화. 해결 버전 문구는 원문 그대로 유지 |
 
 이 파서는 전체 CSAF/OVAL/CPE 표준 적합성 인증기가 아닙니다. 명시된 subset을 정규화하고 해석하지 못하는 조건은 unknown 근거로 보존합니다. 파일별 원본·정규화 결과 일치를 검증하므로 알 수 없는 조건을 임의로 영향 없음·수정 완료로 변환하지 않습니다.
 
@@ -115,7 +116,7 @@ bash scripts/build-vuln-bundle.sh /delivery/vuln-bundle \
 
 공개 참조 자료 화면의 **자료 종류별 입력 예시**는 형식과 활용을 설명하는 가상 샘플입니다. 실제 반입 상태와 점검결과는 위 현황 화면과 각 회차의 분석 리비전에서 확인합니다. 반입한 자료를 새 분석에서 사용해도 원본 SBOM과 과거 분석 근거는 보존합니다. 적용·삭제와 보존 범위는 [통합 취약점 자료 운영](unified-vulnerability-data-ko.md)을 확인하세요.
 
-지원하는 자료 종류는 EPSS, CISA Vulnrichment, CSAF, OpenVEX/CycloneDX VEX, Ubuntu OVAL, 수명주기, CPE 사전·match 문자열, CWE, SPDX 라이선스 사전, 패키지 메타데이터입니다. 원본 소스의 기준일과 수집일은 구분합니다. 수명주기는 명시한 PURL 또는 CPE와 cycle이 일치하는 경우만 연결합니다. 최신 버전 정보는 정확한 PURL/버전과 일치하고 소스가 신선하며 값이 합의된 경우에만 정책 입력으로 보완합니다. 소스의 주간 유효기간은 기존 온라인 캐시의 24시간 만료와 별도입니다.
+지원하는 자료 종류는 EPSS, CISA Vulnrichment, CSAF, OpenVEX/CycloneDX VEX, Ubuntu OVAL, 수명주기, CPE 사전·match 문자열, CWE, SPDX 라이선스 사전, 패키지 메타데이터, KISA 보호나라 공지입니다. 원본 소스의 기준일과 수집일은 구분합니다. 수명주기는 명시한 PURL 또는 CPE와 cycle이 일치하는 경우만 연결합니다. 최신 버전 정보는 정확한 PURL/버전과 일치하고 소스가 신선하며 값이 합의된 경우에만 정책 입력으로 보완합니다. 소스의 주간 유효기간은 기존 온라인 캐시의 24시간 만료와 별도입니다.
 
 점검 상세에는 구성요소 수명주기·라이선스·CPE·패키지 근거와 취약점별 공급자 VEX 충돌, CWE 설명, SSVC 추천 입력을 표시합니다. 신선한 Vulnrichment의 exploitation/automatable과 KEV를 참고하며 시스템 노출·업무 영향은 담당자가 입력합니다. 자료가 없거나 만료된 경우 악용 없음이나 Defer로 추정하지 않습니다. 공급자 VEX는 기존 Grype/CPE 탐지를 자동 억제하지 않고 심각도를 변경하지 않습니다. 분석 당시 matched evidence와 source manifest를 저장하고 현재 자료가 다른 경우 과거 근거임을 표시합니다. SSVC 판단은 append-only 이력이며 반입으로 재분석 대기 또는 근거 변경 시 재평가가 필요합니다.
 
@@ -124,3 +125,12 @@ bash scripts/build-vuln-bundle.sh /delivery/vuln-bundle \
 ### Ubuntu OVAL의 제한
 
 범용 OVAL 엔진은 포함하지 않습니다. exact Ubuntu 플랫폼과 `pkg:deb/ubuntu/...?...distro=ubuntu-22.04` 형태의 패키지 목록이 있고, 파서가 지원하는 dpkginfo test·state·AND/OR 조건인 경우에만 로컬 `dpkg --compare-versions`로 review-only 평가합니다. dpkg가 없는 macOS, 미지원 release/criteria/test/state, 불완전한 패키지 목록, 제한 초과는 `unknown`입니다. 공식 Ubuntu 파일에는 미지원 조건이 포함될 수 있으므로 이 결과를 Ubuntu 전체 취약점 점검 완료로 해석하지 않습니다. 결과는 `affected_review`, `not_affected_review`, `unknown`이며 기존 탐지 판정에 반영하지 않습니다.
+
+## KISA 보호나라 공지
+
+KISA 보호나라의 RSS는 최근 10건의 제목·링크만 제공합니다. 그래서 수집기는 게시판 목록 페이지를 순회하고 상세 본문을 받습니다. 공지사항·보고서/가이드·경보단계 게시판은 SBOM 구성요소와 연결할 CVE·버전 정보가 없어 수집하지 않습니다. KISA가 CNA로 등록한 CVE는 NVD·CVE.org에도 실리므로 새 CVE를 추가하지 않습니다. 대신 KISA 게재 여부와 KISA가 안내한 해결 버전을 별도 근거로 보존합니다.
+
+- **설정 → 취약점 데이터 → KISA**에서 반입한 공지를 CVE·제목·제품명과 게시판으로 검색합니다. NVD 등재 여부와 상관없이 KISA 게재 사실을 확인할 수 있습니다. `vulnerability.view` 또는 `metadata.view` 권한이 필요합니다.
+- 회차 검사기의 **KISA** 열은 KEV처럼 해당 CVE가 KISA 공지에 실렸는지 표시합니다.
+- Grype·사내 취약점 DB가 제안 버전을 주지 않은 취약점에만 KISA 해결 버전을 `4.0.156 이상 (KISA)`처럼 원문 그대로 표시합니다. 한 CVE에 여러 제품 계열이 있으면 모든 행을 표시합니다. KISA 해결 버전은 호환성 확인과 정책 판정에 사용하지 않습니다.
+- 반입 후 새 분석에서 표시됩니다. 수집에 실패하면 통합 자료는 KISA 없이 만들어지고 `collection.json`의 누락 종류에 `kisa`가 기록됩니다.

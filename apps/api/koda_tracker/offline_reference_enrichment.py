@@ -166,10 +166,24 @@ def enrich_reference_context(components, findings, document, *, at=None):
                     per_cve.setdefault(cve.upper(), []).append((kind, record))
             if isinstance(record.get("cve"), str):
                 per_cve.setdefault(record["cve"].upper(), []).append((kind, record))
+    kisa_index = {}
+    for record in records("kisa"):
+        for cve in record.get("cves", []):
+            kisa_index.setdefault(str(cve).upper(), []).append(record)
     oval_cache = {}
     flat_inventory = list(iter_components(components))
     for finding in findings:
         ids = {str(value).upper() for value in (finding.get("id"), finding.get("canonicalId"), *(finding.get("aliases") or [])) if value}
+        for key in ("kisa", "kisaNotices", "kisaFixedIn"):
+            finding.pop(key, None)
+        if "kisa" in datasets:
+            # Like KEV: a listing flag plus KISA's own fix text, kept apart from scanner fixedIn.
+            notices = list({(record["board"], record["nttId"]): record for identifier in sorted(ids) for record in kisa_index.get(identifier, [])}.values())
+            finding["kisa"] = bool(notices)
+            if notices:
+                finding["kisaNotices"] = [{key: notice[key] for key in ("board", "boardName", "nttId", "title", "noticeDate", "url")} for notice in notices]
+                finding["kisaFixedIn"] = list(dict.fromkeys(row["fixed"] for notice in notices for row in notice.get("products", [])
+                                                            if row.get("fixed") and (not row.get("cve") or row["cve"] in ids)))
         identity = finding.get("bomRef") if finding.get("oracleHomeEvidence") else finding.get("component")
         component = component_map.get((str(identity or ""), str(finding.get("version") or ""))) or {}
         ref = {"vulnrichment": [], "supplierVex": [], "cwe": [], "supplierVexConflict": False}

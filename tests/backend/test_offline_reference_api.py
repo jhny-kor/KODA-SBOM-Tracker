@@ -21,16 +21,19 @@ def test_import_api_original_proof_atomic_epss_history_and_acl(setup, tmp_path):
     assert client.post('/api/v1/offline-intelligence/import', json=value).status_code == 403
     response = client.post('/api/v1/offline-intelligence/import', json=value, headers={'X-CSRF-Token':'csrf'})
     assert response.status_code == 200, response.text
-    assert response.json()['importedSources'] == 11
+    assert response.json()['importedSources'] == 12
     result = client.get('/api/v1/offline-intelligence').json()
-    assert len(result['current']['sources']) == 11 and len(result['history']) == 11
+    assert len(result['current']['sources']) == 12 and len(result['history']) == 12
     assert all('rawBase64' not in item for item in result['current']['sources'])
     assert enrich_findings(db, [{'id': CVE}], at=AT)[0]['epssScore'] == .8
     duplicate = client.post('/api/v1/offline-intelligence/import', json=value, headers={'X-CSRF-Token':'csrf'})
-    assert duplicate.json()['skippedSources'] == 11
+    assert duplicate.json()['skippedSources'] == 12
     forged = copy.deepcopy(value); forged['datasets']['vulnrichment']['records'][0]['exploitation'] = 'none'
     assert client.post('/api/v1/offline-intelligence/import', json=forged, headers={'X-CSRF-Token':'csrf'}).status_code == 422
-    assert db.scalar(select(func.count()).select_from(OfflineReferenceSnapshot)) == 11
+    assert db.scalar(select(func.count()).select_from(OfflineReferenceSnapshot)) == 12
+    kisa = client.get('/api/v1/offline-intelligence/kisa', params={'q': 'demo nac'}).json()
+    assert kisa['total'] == 1 and kisa['items'][0]['nttId'] == '71335' and kisa['sources'][0]['id'] == 'kisa'
+    assert client.get('/api/v1/offline-intelligence/kisa', params={'board': 'B0000133'}).json()['total'] == 0
     client.cookies.clear()
     assert client.get('/api/v1/offline-intelligence', headers={'Authorization':'Bearer token'}).status_code == 403
 
@@ -50,6 +53,11 @@ def test_exact_evidence_fresh_stale_supplier_conflict_and_oval(setup, tmp_path):
     assert components[0]['offlineReference']['licenses'][0]['status'] == 'known'
     assert components[0]['offlineReference']['cpe'] and components[0]['offlineReference']['cpeMatch']
     assert summary['automaticVexSuppression'] is False
+    # KISA is a listing flag like KEV; its fix text stays verbatim and apart from scanner fixedIn.
+    assert findings[0]['kisa'] is True and findings[0]['kisaNotices'][0]['nttId'] == '71335'
+    assert findings[0]['kisaFixedIn'] == ['4.0.156 이상', '11.0.30 이상'] and 'fixedIn' not in findings[0]
+    _, unlisted, _ = enrich_reference_context([], [{'id': 'CVE-2026-99999'}], active_reference_document(db, at=AT), at=AT)
+    assert unlisted[0]['kisa'] is False and 'kisaFixedIn' not in unlisted[0]
     _, stale, _ = enrich_reference_context([component], [finding], active_reference_document(db, at=AT+timedelta(days=400)), at=AT+timedelta(days=400))
     assert stale[0]['offlineReference']['ssvcRecommendation']['inputs'] == {}
     oval = value['datasets']['ubuntu-oval']['records'][0]

@@ -20,6 +20,18 @@ CVE = "CVE-2026-12345"
 CPE = "cpe:2.3:a:example:demo:1.0:*:*:*:*:*:*:*"
 
 
+# One boho.or.kr board snapshot: a rowspan fix table, a CVSS table, and a notice without CVEs.
+KISA = {"format": "koda-kisa-boho-v1", "board": "B0000302", "boardName": "취약점 정보", "since": None, "notices": [
+    {"nttId": "71335", "title": f"{CVE} | 데모 제품 취약점", "noticeDate": DATE, "bodyHtml": (
+        "<p>□ 개요</p><table><tr><th>CVE</th><th>CVSS</th><th>심각도</th><th>CWE</th></tr>"
+        f"<tr><td>{CVE}</td><td>9.3</td><td>Critical</td><td>CWE-284</td></tr></table>"
+        "<table><tr><th>제품명</th><th>영향받는 버전</th><th>해결 버전</th></tr>"
+        "<tr><td rowspan=\"2\">Demo NAC</td><td>4.0 ~ 4.0.155</td><td>4.0.156 이상</td></tr>"
+        "<tr><td>5.0 ~ 5.0.42</td><td>11.0.30 이상</td></tr></table><script>share('x')</script>")},
+    {"nttId": "71336", "title": "보안 업데이트 권고", "noticeDate": DATE, "bodyHtml": "<p>CVE 없음</p>"},
+]}
+
+
 def fixtures():
     return {
         "epss": f"#model_version:v2025.03.14,score_date:{DATE}T00:00:00+0000\ncve,epss,percentile\n{CVE},.8,.99\n".encode(),
@@ -32,6 +44,7 @@ def fixtures():
         "cwe": f'<Weakness_Catalog Date="{DATE}"><Weaknesses><Weakness ID="79" Name="XSS" Abstraction="Base" Status="Stable"><Description>Output encoding issue</Description><Mapping_Notes><Usage>Allowed</Usage></Mapping_Notes></Weakness></Weaknesses><Categories><Category ID="1" Name="not a weakness"/></Categories></Weakness_Catalog>'.encode(),
         "spdx": json.dumps({"releaseDate": DATE, "licenses": [{"licenseId": "MIT", "name": "MIT License", "isOsiApproved": True}], "exceptions": [{"licenseExceptionId": "Classpath-exception-2.0", "name": "Classpath exception"}]}).encode(),
         "package-metadata": json.dumps({"format": "koda-package-metadata-v1", "exportedAt": AT.isoformat(), "items": [{"purl": PURL, "currentVersion": "1.0", "latestVersion": "2.0", "status": "fresh", "sourceKind": "offline_import", "fetchedAt": AT.isoformat(), "expiresAt": "2026-10-20T00:00:00Z", "sourceUrls": ["https://pypi.org/pypi/demo/json"]}]}).encode(),
+        "kisa": json.dumps(KISA, ensure_ascii=False).encode(),
         "ubuntu-oval": f'''<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5"><generator><timestamp>{AT.isoformat()}</timestamp></generator><definitions><definition id="oval:ubuntu:def:1"><metadata><affected family="unix"><platform>Ubuntu 22.04 LTS</platform></affected><reference source="CVE" ref_id="{CVE}"/></metadata><criteria operator="AND"><criterion test_ref="oval:ubuntu:tst:1"/></criteria></definition></definitions><tests><dpkginfo_test id="oval:ubuntu:tst:1" check="all"><object object_ref="oval:ubuntu:obj:1"/><state state_ref="oval:ubuntu:ste:1"/></dpkginfo_test></tests><objects><dpkginfo_object id="oval:ubuntu:obj:1"><name>demo</name></dpkginfo_object></objects><states><dpkginfo_state id="oval:ubuntu:ste:1"><evr datatype="evr_string" operation="less than">1:2.0-0ubuntu1</evr></dpkginfo_state></states></oval_definitions>'''.encode(),
     }
 
@@ -194,3 +207,16 @@ def test_source_schema_model_and_date_basis_are_bound_to_original(tmp_path, fiel
     payload['datasets']['epss']['sources'][0][field] = value
     with pytest.raises(ValueError, match=f'source {field} differs'):
         parser.validate_document(payload, at=AT)
+
+
+def test_kisa_notice_keeps_every_fix_row_verbatim():
+    records, _ = parser._kisa(copy.deepcopy(KISA))
+    assert [record["nttId"] for record in records] == ["71335"]  # notices without CVEs are not joinable
+    record = records[0]
+    assert record["cves"] == [CVE]
+    assert record["url"].endswith("bbsId=B0000302&menuNo=205023&nttId=71335")
+    assert record["scores"] == [{"cve": CVE, "cvss": "9.3", "severity": "Critical", "cwe": "CWE-284"}]
+    assert record["products"] == [
+        {"cve": "", "product": "Demo NAC", "affected": "4.0 ~ 4.0.155", "fixed": "4.0.156 이상"},
+        {"cve": "", "product": "Demo NAC", "affected": "5.0 ~ 5.0.42", "fixed": "11.0.30 이상"},
+    ]

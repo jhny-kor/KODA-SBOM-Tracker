@@ -10,6 +10,7 @@
 !/lib/archive_formats.py
 !/lib/build-data-update.py
 !/lib/collect-unified-data.py
+!/lib/kisa_advisories.py
 !/lib/nvd-alias-index.py
 !/lib/offline_intelligence.py
 !/lib/stage-intelligence.py

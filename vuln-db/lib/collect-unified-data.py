@@ -27,7 +27,7 @@ sys.path.insert(0, str(_archive_module.parent))
 from archive_formats import FORMATS, create_archive, output_format
 
 HERE = Path(__file__).resolve().parent
-OPTIONAL = {'vulnrichment', 'csaf', 'vex', 'ubuntu-oval', 'lifecycle', 'cpe-dictionary', 'cpe-match', 'cwe', 'spdx', 'package-metadata'}
+OPTIONAL = {'vulnrichment', 'csaf', 'vex', 'ubuntu-oval', 'lifecycle', 'cpe-dictionary', 'cpe-match', 'cwe', 'spdx', 'package-metadata', 'kisa'}
 
 
 def module(name, filename):
@@ -138,6 +138,10 @@ def acquire(args, destination):
         collector.collect(json.loads(args.intelligence_spec.read_text()), target, fetch=True, base=args.intelligence_spec.parent, allow_hosts=getattr(args, 'allow_host', ()))
         shutil.copy2(target / 'intelligence.json', destination / 'vuln-data/intelligence.json')
         shutil.copytree(target / 'intelligence-sources', destination / 'vuln-data/intelligence-sources', dirs_exist_ok=True)
+    try:
+        module('kisa_collector', 'kisa_advisories.py').add_kisa(destination / 'vuln-data', cache / 'kisa')
+    except Exception as exc:  # optional source: the archive records kisa as missing
+        print('KISA advisories skipped: ' + str(exc), flush=True)
 
 
 def main():

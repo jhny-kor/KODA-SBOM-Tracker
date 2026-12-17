@@ -109,8 +109,8 @@ def test_signed_single_archive_upload_validation_apply_status_and_source_proof(u
     assert baseline.json()=={"cveDataAsOf":"2026-10-19"}
     assert baseline.headers["Cache-Control"]=="no-store"
     assert client.get('/api/v1/vulnerability-data-bundles/unified/status',headers=with_viewer).status_code==403
-    assert len(status['referenceSources'])==11
-    assert db.scalar(select(func.count()).select_from(OfflineReferenceSnapshot))==11
+    assert len(status['referenceSources'])==12
+    assert db.scalar(select(func.count()).select_from(OfflineReferenceSnapshot))==12
     assert db.get(VulnerabilityIntelligence,'CVE-2026-12345').document['epss']==.8
     current=root/'current'; assert (current/'approved-manifest.sha256.sig').is_file()
     assert_approved_release(settings,current.resolve())
@@ -249,7 +249,7 @@ def test_failed_purge_stays_blocked_and_retry_completes_without_losing_history(u
     result=client.get('/api/v1/vulnerability-data-bundles/jobs/'+response.json()['id']).json()
     assert result['state']=='failed' and managed_state(settings)['state']=='purging'
     # Database rollback retained data, but no reader/import may use it as current.
-    assert db.scalar(select(func.count()).select_from(OfflineReferenceSnapshot))==11
+    assert db.scalar(select(func.count()).select_from(OfflineReferenceSnapshot))==12
     assert not client.get('/api/v1/vulnerability-data-bundles/unified/status').json()['available']
     assert client.post('/api/v1/sbom-runs/run/analyses',headers=HEADERS).status_code==409
     monkeypatch.setattr(data_updates,'purge_reference_database',real_purge)

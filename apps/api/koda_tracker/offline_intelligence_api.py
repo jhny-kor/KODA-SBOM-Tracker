@@ -27,6 +27,19 @@ def status(db=Depends(get_db), principal=Depends(require_permission("metadata.vi
     from .offline_intelligence import KINDS
     return {"current": reference_manifest(document), "missingKinds": sorted(KINDS - document["datasets"].keys()), "history": [{"id": r.id, "kind": r.kind, "sourceId": r.source_id, "dataDate": r.data_as_of, "sha256": r.sha256, "records": r.record_count, "author": r.imported_by, "origin": r.origin, "importedAt": iso(r.imported_at)} for r in rows]}
 
+@router.get("/offline-intelligence/kisa")
+def kisa_notices(q: str = Query("", max_length=256), board: str = Query("", max_length=16), page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
+                 db=Depends(get_db), principal=Depends(require_permission("vulnerability.view", "metadata.view"))):
+    """KISA notices as imported, whether or not NVD lists the CVE; search covers CVE, title and product."""
+    dataset = active_reference_document(db, kinds={"kisa"})["datasets"].get("kisa", {"sources": [], "records": []})
+    term = q.strip().casefold()
+    rows = [record for record in dataset["records"] if (not board or record["board"] == board) and (
+        not term or term in " ".join([record["title"], *record["cves"], *(row.get("product", "") for row in record["products"])]).casefold())]
+    rows.sort(key=lambda record: (record["noticeDate"], int(record["nttId"])), reverse=True)
+    start = (page - 1) * size
+    return {"sources": [{key: source.get(key) for key in ("id", "sourceUrl", "dataDate", "fetchedAt", "status", "recordCount")} for source in dataset["sources"]],
+            "items": rows[start:start + size], "total": len(rows), "page": page, "size": size}
+
 @router.get("/offline-intelligence/snapshots/{snapshot_id}")
 def snapshot(snapshot_id: str, offset: int = Query(0, ge=0), size: int = Query(200, ge=1, le=500), db=Depends(get_db), principal=Depends(require_permission("metadata.view", "metadata.manage"))):
     row = db.get(OfflineReferenceSnapshot, snapshot_id)

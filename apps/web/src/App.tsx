@@ -35,6 +35,7 @@ import { AnalysisPolicyHistory, NativePolicyResult } from "./NativePolicyResult"
 import { policyCountLabel } from "./policy";
 import LibrariesPage from "./Libraries";
 import CveSearchPanel from "./CveSearch";
+import KisaAdvisoriesPanel from "./KisaAdvisories";
 import EnvironmentAdministrators from "./EnvironmentAdministrators";
 import RunMetadataEditor from "./RunMetadataEditor";
 import ExternalReadTokens from "./ExternalReadTokens";
@@ -190,6 +191,11 @@ function cvssScore(record: Record<string, unknown>) {
 function fixedInValues(record: Record<string, unknown>) {
   const value = record.fixedIn;
   return [...new Set((Array.isArray(value) ? value : [value]).filter(Boolean).map(value => String(value).trim()).filter(Boolean))];
+}
+
+// KISA fix text is shown only where the scanner offers no fixed version; it is never fed to compatibility checks.
+function kisaFixedInValues(record: Record<string, unknown>) {
+  return fixedInValues(record).length ? [] : fixedInValues({ fixedIn: record.kisaFixedIn });
 }
 
 function redactSha256(value: unknown): unknown {
@@ -991,13 +997,14 @@ function RunDetail({ run, onClose, onChanged, username, onOpenLibrary,
     }>
     <div className="table-scroll" role="region" aria-label="취약점 표 가로 스크롤" tabIndex={0}>
       <ResizableTable className="finding-inspector-table">
-        <thead><tr><th>취약점 ID</th><th>심각도</th><th>구성요소</th><th>CVSS</th><th>KEV</th><th>CWE</th><th>EPSS</th><th>제안 버전</th><th>VEX 검토</th></tr></thead>
+        <thead><tr><th>취약점 ID</th><th>심각도</th><th>구성요소</th><th>CVSS</th><th>KEV</th><th>KISA</th><th>CWE</th><th>EPSS</th><th>제안 버전</th><th>VEX 검토</th></tr></thead>
         <tbody>{shownFindings.map((finding, index) => {
           const severity = String(finding.severity || "unknown");
           const identifier = String(finding.canonicalId || finding.id || "식별자 없음");
           const findingIndex = finding.findingAnalysisId === latestAnalysisId && typeof finding.findingIndex === "number"
             ? finding.findingIndex : undefined;
           const versions = fixedInValues(finding);
+          const kisaVersions = kisaFixedInValues(finding);
           const selectedVersion = canCheckCompatibility && compatibilitySelection?.analysisId === latestAnalysisId
             && compatibilitySelection.findingIndex === findingIndex && versions.includes(compatibilitySelection.version)
             ? compatibilitySelection.version : undefined;
@@ -1009,7 +1016,7 @@ function RunDetail({ run, onClose, onChanged, username, onOpenLibrary,
               </small>}</td>
               <td><span className={`severity-pill ${severityClass(severity)}`}>{severityLabel(severity)}</span></td>
               <td className="mono"><ScrollingText>{String(finding.componentName || finding.component || "-")}</ScrollingText><OracleHomeEvidence value={finding.oracleHomeEvidence} /></td>
-              <td>{cvssScore(finding)}</td><td>{finding.kev ? "KEV" : "-"}</td>
+              <td>{cvssScore(finding)}</td><td>{finding.kev ? "KEV" : "-"}</td><td>{finding.kisa ? "KISA" : "-"}</td>
               <td>{Array.isArray(finding.cwes) && finding.cwes.length ? [...new Set(finding.cwes.map(String))].map(value => <ScrollingText key={value}>{`CWE-${value}`}</ScrollingText>) : "확인 안 됨"}</td>
               <td><EpssEvidence finding={finding} stacked /></td>
               <td>{versions.length ? versions.map(version => <div key={version} className="finding-candidate-version">
@@ -1020,14 +1027,16 @@ function RunDetail({ run, onClose, onChanged, username, onOpenLibrary,
                     onClick={() => setCompatibilitySelection(selectedVersion === version ? undefined : { analysisId: latestAnalysisId, findingIndex, version })}>
                     호환성 확인
                   </button>}
+              </div>) : kisaVersions.length ? kisaVersions.map(version => <div key={version} className="finding-candidate-version">
+                <ScrollingText>{`${version} (KISA)`}</ScrollingText>
               </div>) : "-"}</td>
               <td>{vex ? <span title={String(vex.detail || "")}>{vex.suppressed ? "승인된 영향 없음·오탐 (원시 발견 보존)" : `승인된 ${String(vex.state || "검토")}`}</span> : "미검토"}</td>
             </tr>
-            {selectedVersion && compatibilitySelection && <tr><td colSpan={9}>
+            {selectedVersion && compatibilitySelection && <tr><td colSpan={10}>
               <FindingCompatibility key={selectedVersion} id={compatibilityId} runId={current.id} selection={compatibilitySelection} />
             </td></tr>}
           </Fragment>;
-        })}{!shownFindings.length && <tr><td colSpan={9}>
+        })}{!shownFindings.length && <tr><td colSpan={10}>
       {!findingsAvailable ? analysisUnavailableReason(current)
         : searchResponse?.error ? <span role="alert">{searchResponse.error}</span>
         : findingTerm ? (searchResponse ? "검색 조건에 맞는 취약점이 없습니다." : "취약점을 검색하는 중입니다.")
@@ -1335,15 +1344,16 @@ export function SettingsPage({ users, services, environments = [], tokens, ldapS
   ] as const).filter(item => item.visible);
   const canAccessIntegration = integrationTabs.length > 0;
   const activeIntegrationTab = (integrationTabs.find(item => item.id === integrationTab) ?? integrationTabs[0])?.id;
-  const [vulnerabilityDataTab, setVulnerabilityDataTab] = useState<"external" | "private" | "metadata" | "cve">(initialTab === "private-vulnerabilities" ? "private" : initialTab === "metadata" ? "metadata" : initialTab === "cve-search" ? "cve" : "external");
+  const [vulnerabilityDataTab, setVulnerabilityDataTab] = useState<"external" | "private" | "metadata" | "cve" | "kisa">(initialTab === "private-vulnerabilities" ? "private" : initialTab === "metadata" ? "metadata" : initialTab === "cve-search" ? "cve" : "external");
   const canExternalData = isAdmin && canVulnerability;
   const canPrivateData = isAdmin && (canMetadata || canMetadataManage);
   const canMetadataData = canMetadata || canMetadataManage;
   const canCveData = canVulnerability || canMetadata;
-  const canSelectedVulnerabilityData = vulnerabilityDataTab === "cve" ? canCveData : vulnerabilityDataTab === "external" ? canExternalData : vulnerabilityDataTab === "private" ? canPrivateData : canMetadataData;
+  const canSelectedVulnerabilityData = vulnerabilityDataTab === "cve" || vulnerabilityDataTab === "kisa" ? canCveData : vulnerabilityDataTab === "external" ? canExternalData : vulnerabilityDataTab === "private" ? canPrivateData : canMetadataData;
   const activeVulnerabilityDataTab = canSelectedVulnerabilityData ? vulnerabilityDataTab : canExternalData ? "external" : canPrivateData ? "private" : canMetadataData ? "metadata" : "cve";
   const vulnerabilityDataTabs = ([
     { id: "cve", label: "CVE 검색", visible: canCveData },
+    { id: "kisa", label: "KISA", visible: canCveData },
     { id: "external", label: "공개 참조 자료", visible: canExternalData },
     { id: "private", label: "자체 등록 취약점", visible: canPrivateData },
     { id: "metadata", label: "자료 현황·영향", visible: canMetadataData },
@@ -1505,6 +1515,7 @@ export function SettingsPage({ users, services, environments = [], tokens, ldapS
           value={activeVulnerabilityDataTab} onChange={setVulnerabilityDataTab} />
       </div>
       {activeVulnerabilityDataTab === "cve" && canCveData && <div id="vulnerability-data-panel-cve" role="tabpanel" aria-labelledby="vulnerability-data-tab-cve"><CveSearchPanel onOpenRun={canProjectRuns ? runId => { void fetchRun(runId).then(run => onOpenRun?.(run)).catch(cause => setMessage(cause instanceof Error ? cause.message : "연결된 회차를 열지 못했습니다.")); } : undefined} /></div>}
+      {activeVulnerabilityDataTab === "kisa" && canCveData && <div id="vulnerability-data-panel-kisa" role="tabpanel" aria-labelledby="vulnerability-data-tab-kisa"><KisaAdvisoriesPanel /></div>}
       {activeVulnerabilityDataTab === "external" && canExternalData && <div id="vulnerability-data-panel-external" role="tabpanel" aria-labelledby="vulnerability-data-tab-external"><VulnerabilityPage embedded bundles={bundles} canManage={canVulnerabilityManage} onSync={onSync} onBaselineRefresh={onBaselineRefresh} onActivate={onActivate} /></div>}
       {activeVulnerabilityDataTab === "private" && canPrivateData && <div id="vulnerability-data-panel-private" role="tabpanel" aria-labelledby="vulnerability-data-tab-private"><PrivateVulnerabilitiesPanel canManage={canMetadataManage}/></div>}
       {activeVulnerabilityDataTab === "metadata" && canMetadataData && <div id="vulnerability-data-panel-metadata" role="tabpanel" aria-labelledby="vulnerability-data-tab-metadata">
@@ -1528,7 +1539,7 @@ function GuidePage() {
       <ol className="guide-flow">
         <li><strong>서비스·환경 준비</strong><span>설정에서 SBOM을 구분할 서비스와 운영 환경을 확인합니다.</span></li>
         <li><strong>SBOM 업로드</strong><span>서비스, 환경, 릴리스를 선택하고 CycloneDX 1.4~1.7 JSON/XML, SPDX 2.3 JSON, NIS-SBOM 1.0 CSV 또는 구성요소 목록 Excel(.xlsx)을 등록합니다. ZIP, TAR.GZ/TGZ, TAR, 7Z 압축파일에는 지원 JSON/XML/CSV 문서가 정확히 1개 있어야 합니다.</span></li>
-        <li><strong>분석 결과 확인</strong><span>회차 상세에서 분석 상태와 자료 기준일을 확인합니다. 취약점의 CVSS, KEV, EPSS와 제안 버전을 살펴보고, 필요하면 VEX 검토와 SSVC 평가를 진행합니다.</span></li>
+        <li><strong>분석 결과 확인</strong><span>회차 상세에서 분석 상태와 자료 기준일을 확인합니다. 취약점의 CVSS, KEV, KISA 게재 여부, EPSS와 제안 버전을 살펴보고, 필요하면 VEX 검토와 SSVC 평가를 진행합니다.</span></li>
         <li><strong>변경 추적</strong><span>회차 비교에서 구성요소·취약점·정책 결과의 변화를 확인합니다. 같은 SBOM이라도 분석에 사용한 취약점 자료 기준일이 다르면 결과가 달라질 수 있습니다.</span></li>
       </ol>
     </section>
@@ -1560,6 +1571,7 @@ function GuidePage() {
         <div><dt>CVSS (Common Vulnerability Scoring System)</dt><dd>취약점의 기술적 심각도를 0~10점으로 표현하는 표준입니다. 대응 순서는 KEV·EPSS와 실제 서비스 노출 및 업무 영향도 함께 보고 정합니다.</dd></div>
         <div><dt>EPSS (Exploit Prediction Scoring System)</dt><dd>공개 CVE의 실제 악용 활동이 점수 기준일로부터 30일 안에 관측될 확률을 추정합니다. 백분위는 다른 CVE와 비교한 순위입니다. 폐쇄망에서는 점수 기준일을 확인하세요. 미수집이면 활용할 점수가 없습니다.</dd></div>
         <div><dt>KEV (Known Exploited Vulnerabilities)</dt><dd>미국 사이버보안·인프라보안국(CISA)이 실제 악용을 확인한 취약점 목록입니다. 등재된 항목은 우선 검토하고, 미등재 항목은 다른 악용 근거와 환경 정보를 함께 확인합니다.</dd></div>
+        <div><dt>KISA (한국인터넷진흥원)</dt><dd>KISA 보호나라의 취약점 정보·보안공지에 실린 CVE입니다. 다른 제안 버전이 없으면 KISA가 안내한 해결 버전을 원문 그대로 뒤에 (KISA)를 붙여 표시합니다. 호환성 확인과 정책 판정에는 사용하지 않습니다.</dd></div>
         <div><dt>VEX (Vulnerability Exploitability eXchange)</dt><dd>특정 제품·버전에 취약점이 영향을 주는지와 그 근거를 기록하는 방식입니다. Tracker에서 영향 없음·오탐을 적용하려면 근거와 별도 승인자가 필요합니다. 승인 결과는 다음 재분석부터 반영되며 원시 발견은 보존됩니다.</dd></div>
         <div><dt>SSVC (Stakeholder-Specific Vulnerability Categorization)</dt><dd>악용 상태, 서비스 노출, 악용 자동화 가능성, 업무·안전 영향을 바탕으로 조치 우선순위를 정하는 방법입니다. Tracker는 보류·정기 조치·일정 외 우선 조치·즉시 대응을 제시하며, 확인되지 않은 필수 입력이 있으면 미평가로 표시합니다.</dd></div>
         <div><dt>OVAL (Open Vulnerability and Assessment Language)</dt><dd>취약점과 패치 조건을 도구가 읽을 수 있게 표현하는 언어입니다. Tracker는 지원하는 Ubuntu OVAL 조건을 정확한 Ubuntu 릴리스와 패키지 버전에 대조합니다. 결과는 검토 참고이며, 정보가 부족하거나 조건을 지원하지 않으면 판정 불가로 표시합니다.</dd></div>

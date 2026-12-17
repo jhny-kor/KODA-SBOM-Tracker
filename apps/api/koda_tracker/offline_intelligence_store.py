@@ -33,7 +33,7 @@ def source_document(kind, source, records):
     return {"format": FORMAT, "createdAt": source["fetchedAt"], "datasets": {kind: {"sources": [source], "records": copy.deepcopy(records)}}}
 
 
-def active_reference_document(db, *, at=None, _include_unavailable=False):
+def active_reference_document(db, *, at=None, kinds=None, _include_unavailable=False):
     from .offline_intelligence import source_status
     from .data_updates import reference_import_allowed
     from .config import get_settings
@@ -41,9 +41,12 @@ def active_reference_document(db, *, at=None, _include_unavailable=False):
         try: reference_import_allowed(get_settings())
         except ValueError: return {"format":FORMAT,"createdAt":"1970-01-01T00:00:00Z","datasets":{}}
     datasets = {}
-    rows = db.scalars(select(OfflineReferenceSnapshot).join(
+    query = select(OfflineReferenceSnapshot).join(
         OfflineReferenceCurrent, OfflineReferenceCurrent.snapshot_id == OfflineReferenceSnapshot.id
-    ).order_by(OfflineReferenceSnapshot.kind, OfflineReferenceSnapshot.source_id)).all()
+    ).order_by(OfflineReferenceSnapshot.kind, OfflineReferenceSnapshot.source_id)
+    if kinds is not None:
+        query = query.where(OfflineReferenceSnapshot.kind.in_(kinds))
+    rows = db.scalars(query).all()
     for row in rows:
         dataset = row.document["datasets"][row.kind]
         target = datasets.setdefault(row.kind, {"sources": [], "records": []})

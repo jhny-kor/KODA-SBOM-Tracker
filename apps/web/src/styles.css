@@ -738,13 +738,14 @@ select, input, textarea, .form-row > label, .workflow-form > label, .workflow-fo
 .epss-evidence-stacked { display: grid; gap: 2px; }
 .finding-inspector-table th:nth-child(1) { width: 10.6898%; }
 .finding-inspector-table th:nth-child(2) { width: 7.36839%; }
-.finding-inspector-table th:nth-child(3) { width: 28.6716%; }
+.finding-inspector-table th:nth-child(3) { width: 22.97399%; }
 .finding-inspector-table th:nth-child(4) { width: 6.0944%; }
 .finding-inspector-table th:nth-child(5) { width: 5.69761%; }
-.finding-inspector-table th:nth-child(6) { width: 8.72277%; }
-.finding-inspector-table th:nth-child(7) { width: 8.85633%; }
-.finding-inspector-table th:nth-child(8) { width: 16.2798%; }
-.finding-inspector-table th:nth-child(9) { width: 7.61929%; }
+.finding-inspector-table th:nth-child(6) { width: 5.69761%; }
+.finding-inspector-table th:nth-child(7) { width: 8.72277%; }
+.finding-inspector-table th:nth-child(8) { width: 8.85633%; }
+.finding-inspector-table th:nth-child(9) { width: 16.2798%; }
+.finding-inspector-table th:nth-child(10) { width: 7.61929%; }
 
 .official-compatibility-panel, .official-compatibility-panel .tracker-panel-body {
   display: grid;
