@@ -112,16 +112,31 @@ def build(source, output, signing_key, *, version, data_date, grype_date=None, r
     return output
 
 
+def data_store(path):
+    """The saved-data folder reused across runs; a new folder means this run collects everything."""
+    store = path.expanduser().resolve()
+    if store.is_dir():
+        print('Using saved vulnerability data: ' + str(store), flush=True)
+    else:
+        store.mkdir(parents=True)
+        print(f'Created {store}; this first run collects every feed in full (use --data-dir for another saved folder)', flush=True)
+    return store
+
+
 def acquire(args, destination):
-    grype = destination / 'grype-db'
-    env = {**os.environ, 'GRYPE_DB_CACHE_DIR': str(grype), 'GRYPE_DB_AUTO_UPDATE': 'true', 'GRYPE_CHECK_FOR_APP_UPDATE': 'false'}
+    if not args.koda_repo: raise ValueError('--koda-repo is required for connected NVD/KEV collection')
+    cache = data_store(args.cache)
+    # grype db update downloads only when a newer DB than the saved one is published.
+    saved = cache / 'grype-db'
+    env = {**os.environ, 'GRYPE_DB_CACHE_DIR': str(saved), 'GRYPE_DB_AUTO_UPDATE': 'true', 'GRYPE_CHECK_FOR_APP_UPDATE': 'false'}
     subprocess.run([args.grype_binary, 'db', 'update'], env=env, check=True)
     status = json.loads(subprocess.check_output([args.grype_binary, 'db', 'status', '-o', 'json'], env=env, text=True))
     if status.get('valid') is not True: raise ValueError('downloaded Grype DB is invalid')
     args.grype_date = str(status.get('built') or status.get('builtAt') or '')[:10]
     dt.date.fromisoformat(args.grype_date)
-    if not args.koda_repo: raise ValueError('--koda-repo is required for connected NVD/KEV collection')
-    cache = args.cache.resolve(); cache.mkdir(parents=True, exist_ok=True)
+    (destination / 'grype-db/6').mkdir(parents=True)
+    for name in ('vulnerability.db', 'import.json'):
+        shutil.copy2(saved / '6' / name, destination / 'grype-db/6' / name)
     subprocess.run(['bash', str(args.koda_repo.resolve() / 'platforms/linux/package-offline.sh'), '--refresh', '--data-cache-only'],
                    env={**os.environ, 'KODA_OFFLINE_CACHE_DIR': str(cache), 'KODA_EPSS_SNAPSHOT': '', 'KODA_INTELLIGENCE_SNAPSHOT': ''}, check=True)
     shutil.copytree(cache / 'assets/vuln-data', destination / 'vuln-data')
@@ -155,7 +170,8 @@ def main():
     parser.add_argument('--version', default=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
     parser.add_argument('--koda-repo', type=Path)
     parser.add_argument('--grype-binary', default='grype')
-    parser.add_argument('--cache', type=Path, default=Path('.unified-collection-cache'))
+    parser.add_argument('--data-dir', '--cache', dest='cache', type=Path, default=Path.home() / 'Documents' / 'security-data',
+                        help='saved vulnerability data reused between runs; NVD, Grype DB and KISA only download what changed')
     parser.add_argument('--epss', type=Path, help='approved FIRST snapshot instead of connected download')
     parser.add_argument('--intelligence-spec', type=Path, help='existing collector source specification for scoped reference datasets')
     parser.add_argument('--allow-host', action='append', default=[], help='explicit approved vendor HTTPS hostname for reference collection')

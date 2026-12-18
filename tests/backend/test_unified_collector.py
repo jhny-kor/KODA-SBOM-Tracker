@@ -108,6 +108,7 @@ def test_connected_entry_collects_core_data_without_runtime_http(monkeypatch, tm
     builder.acquire(args, destination)
     assert args.grype_date == '2026-10-10'
     assert (destination / 'grype-db/6/vulnerability.db').is_file()
+    assert (cache / 'grype-db/6/vulnerability.db').is_file()  # kept for the next run
     assert (destination / 'vuln-data/epss.csv.gz').read_bytes() == fixtures()['epss']
     assert len(commands) == 2 and commands[1][-1] == '--data-cache-only'
 

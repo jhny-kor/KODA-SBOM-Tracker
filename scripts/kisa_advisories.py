@@ -81,6 +81,17 @@ def body_html(html: str) -> str:
 def crawl_board(board: str, cache: Path, *, boards, since=None, get=fetch, delay=0.5, today=None, log=print) -> dict:
     name, menu = boards[board]
     today = today or datetime.now(UTC).date()
+    refresh = (today - timedelta(days=REFRESH_DAYS)).isoformat()
+    folder = cache / board
+    index_file = folder / "index.json"
+    # The previous run's complete list lets this run stop at the first page of
+    # already-known old notices instead of walking every list page again.
+    try:
+        index = json.loads(index_file.read_text(encoding="utf-8"))
+        known = index["notices"] if index.get("since") == since else []
+        known_ids = {notice["nttId"] for notice in known}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        known, known_ids = [], set()
     notices, seen = [], set()
     for page in range(1, MAX_PAGES + 1):
         rows = []
@@ -93,12 +104,16 @@ def crawl_board(board: str, cache: Path, *, boards, since=None, get=fetch, delay
         notices.extend({"nttId": identifier, "noticeDate": day, "title": title} for identifier, day, title in rows if since is None or day >= since)
         if since is not None and all(day < since for _, day, _ in rows):
             break
+        if known_ids and all(identifier in known_ids and day < refresh for identifier, day, _ in rows):
+            # ponytail: deleted or retitled old notices are only noticed after the index is removed
+            notices.extend({key: notice[key] for key in ("nttId", "noticeDate", "title")}
+                           for notice in known if notice["nttId"] not in seen)
+            log(f"KISA {name}: new notices end at list page {page}; older ones come from the saved list", flush=True)
+            break
         time.sleep(delay)
     else:
         raise ValueError(f"KISA {name} list exceeds {MAX_PAGES} pages")
-    folder = cache / board
     folder.mkdir(parents=True, exist_ok=True)
-    refresh = (today - timedelta(days=REFRESH_DAYS)).isoformat()
     for count, notice in enumerate(notices, 1):
         cached = folder / f"{notice['nttId']}.html"
         if notice["noticeDate"] < refresh and cached.is_file():
@@ -109,6 +124,10 @@ def crawl_board(board: str, cache: Path, *, boards, since=None, get=fetch, delay
         if count % 100 == 0:
             log(f"KISA {name}: {count}/{len(notices)} notices", flush=True)
         time.sleep(delay)
+    pending = index_file.with_name(".index.json.part")
+    pending.write_text(json.dumps({"since": since, "notices": [{key: notice[key] for key in ("nttId", "noticeDate", "title")}
+                                                                for notice in notices]}, ensure_ascii=False), encoding="utf-8")
+    pending.replace(index_file)
     return {"format": "koda-kisa-boho-v1", "board": board, "boardName": name, "since": since, "notices": notices}
 
 

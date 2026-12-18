@@ -5,7 +5,8 @@ param(
     [string]$OutputArchive,
     [string]$Python = 'python',
     [string]$OpenSsl,
-    [string]$GrypeBinary
+    [string]$GrypeBinary,
+    [string]$DataDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +28,9 @@ if ($OutputArchive) {
 }
 if ($GrypeBinary) {
     $arguments += @('--grype-binary', $GrypeBinary)
+}
+if ($DataDir) {
+    $arguments += @('--data-dir', $DataDir)
 }
 
 & $Python @arguments
