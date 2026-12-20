@@ -27,7 +27,7 @@ sys.path.insert(0, str(_archive_module.parent))
 from archive_formats import FORMATS, create_archive, output_format
 
 HERE = Path(__file__).resolve().parent
-OPTIONAL = {'vulnrichment', 'csaf', 'vex', 'ubuntu-oval', 'lifecycle', 'cpe-dictionary', 'cpe-match', 'cwe', 'spdx', 'package-metadata', 'kisa'}
+OPTIONAL = {'vulnrichment', 'csaf', 'vex', 'ubuntu-oval', 'cpe-dictionary', 'cpe-match', 'cwe', 'spdx', 'package-metadata', 'kisa'}
 
 
 def module(name, filename):

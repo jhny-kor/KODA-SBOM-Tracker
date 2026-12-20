@@ -28,7 +28,7 @@ specification = importlib.util.spec_from_file_location("offline_intelligence", M
 parser_module = importlib.util.module_from_spec(specification)
 specification.loader.exec_module(parser_module)
 
-HOSTS = {"services.nvd.nist.gov", "nvd.nist.gov", "cwe.mitre.org", "endoflife.date", "security-metadata.canonical.com",
+HOSTS = {"services.nvd.nist.gov", "nvd.nist.gov", "cwe.mitre.org", "security-metadata.canonical.com",
          "epss.empiricalsecurity.com", "epss.cyentia.com", "raw.githubusercontent.com"}
 
 

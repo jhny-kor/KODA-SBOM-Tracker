@@ -32,23 +32,6 @@ def _exact_product(record, component):
     return bool(cpe and isinstance(cpe, str) and str(component.get("cpe") or "").lower() == cpe.lower())
 
 
-def _lifecycle_matches(record, component):
-    version = str(component.get("version") or "")
-    cycle = str(record.get("cycle") or "")
-    if not cycle or not (version == cycle or version.startswith(cycle + ".")):
-        return False
-    for identifier in record.get("identifiers", []):
-        if not isinstance(identifier, dict):
-            continue
-        value = identifier.get("id") or identifier.get("value") or ""
-        kind = identifier.get("type")
-        if kind == "purl" and _key(value, version) is not None and _key(value, version) == _key(component.get("purl"), version):
-            return True
-        if kind in {"cpe", "cpe23"} and _exact_product({"cpe": value}, component):
-            return True
-    return False
-
-
 def _licenses(component):
     result = set()
     for value in component.get("licenses", []):
@@ -76,24 +59,13 @@ def enrich_reference_context(components, findings, document, *, at=None):
         return datasets.get(kind, {}).get("records", [])
 
     cwe_index, spdx_index, dictionary_index = {}, {}, {}
-    lifecycle_index, lifecycle_cpes, metadata_index, match_index = {}, {}, {}, {}
+    metadata_index, match_index = {}, {}
     for record in records("cwe"):
         cwe_index.setdefault(str(record.get("id")).removeprefix("CWE-"), []).append(record)
     for record in records("spdx"):
         spdx_index.setdefault(record.get("id"), []).append(record)
     for record in records("cpe-dictionary"):
         dictionary_index.setdefault(str(record.get("cpeName", "")).lower(), []).append(record)
-    for record in records("lifecycle"):
-        for identifier in record.get("identifiers", []):
-            if not isinstance(identifier, dict):
-                continue
-            value = identifier.get("id") or identifier.get("value") or ""
-            if identifier.get("type") == "purl":
-                key = _key(value, "0")
-                if key:
-                    lifecycle_index.setdefault(key, []).append(record)
-            elif identifier.get("type") in {"cpe", "cpe23"}:
-                lifecycle_cpes.setdefault(str(value).lower(), []).append(record)
     for record in records("package-metadata"):
         version = str(record.get("currentVersion") or "")
         key = _key(record.get("purl"), version)
@@ -104,20 +76,13 @@ def enrich_reference_context(components, findings, document, *, at=None):
             if isinstance(item, dict) and item.get("cpeName"):
                 match_index.setdefault(str(item["cpeName"]).lower(), []).append(record)
     component_map = {}
-    total_components, with_lifecycle, vex_conflicts, with_recommendations = 0, 0, 0, 0
+    total_components, vex_conflicts, with_recommendations = 0, 0, 0
     for component in iter_components(components):
         total_components += 1
-        ref = {"lifecycle": [], "licenses": [], "cpe": [], "packageMetadata": [], "cpeMatch": []}
+        ref = {"licenses": [], "cpe": [], "packageMetadata": [], "cpeMatch": []}
         version = str(component.get("version") or "")
         package_key = _key(component.get("purl"), version)
         cpe = str(component.get("cpe") or "")
-        for record in lifecycle_index.get(package_key, []) + lifecycle_cpes.get(cpe.lower(), []):
-            if _lifecycle_matches(record, component):
-                row = evidence("lifecycle", record)
-                eol = record.get("eolDate")
-                row["endOfLife"] = record.get("isEol") is True or bool(isinstance(eol, str) and eol[:10] <= at.date().isoformat())
-                ref["lifecycle"].append(row)
-        with_lifecycle += bool(ref["lifecycle"])
         for identifier in sorted(_licenses(component)):
             matches = spdx_index.get(identifier, [])
             ref["licenses"].append({"id": identifier, "status": "known" if matches else "missing", "evidence": [evidence("spdx", value) for value in matches[:20]]})
@@ -238,7 +203,7 @@ def enrich_reference_context(components, findings, document, *, at=None):
     manifest = reference_manifest(document)
     summary = {**manifest, "kinds": {kind: {"status": "missing" if kind not in datasets else "fresh" if all(source.get("status") == "fresh" for source in datasets[kind]["sources"]) else "stale_or_incomplete",
                     "records": len(records(kind))} for kind in sorted(KINDS)},
-               "components": total_components, "lifecycleMatches": with_lifecycle,
+               "components": total_components,
                "supplierVexConflicts": vex_conflicts, "ssvcRecommendations": with_recommendations,
                "automaticVexSuppression": False, "automaticSsvcDecision": False}
     return components, findings, summary

@@ -21,16 +21,16 @@ def test_import_api_original_proof_atomic_epss_history_and_acl(setup, tmp_path):
     assert client.post('/api/v1/offline-intelligence/import', json=value).status_code == 403
     response = client.post('/api/v1/offline-intelligence/import', json=value, headers={'X-CSRF-Token':'csrf'})
     assert response.status_code == 200, response.text
-    assert response.json()['importedSources'] == 12
+    assert response.json()['importedSources'] == 11
     result = client.get('/api/v1/offline-intelligence').json()
-    assert len(result['current']['sources']) == 12 and len(result['history']) == 12
+    assert len(result['current']['sources']) == 11 and len(result['history']) == 11
     assert all('rawBase64' not in item for item in result['current']['sources'])
     assert enrich_findings(db, [{'id': CVE}], at=AT)[0]['epssScore'] == .8
     duplicate = client.post('/api/v1/offline-intelligence/import', json=value, headers={'X-CSRF-Token':'csrf'})
-    assert duplicate.json()['skippedSources'] == 12
+    assert duplicate.json()['skippedSources'] == 11
     forged = copy.deepcopy(value); forged['datasets']['vulnrichment']['records'][0]['exploitation'] = 'none'
     assert client.post('/api/v1/offline-intelligence/import', json=forged, headers={'X-CSRF-Token':'csrf'}).status_code == 422
-    assert db.scalar(select(func.count()).select_from(OfflineReferenceSnapshot)) == 12
+    assert db.scalar(select(func.count()).select_from(OfflineReferenceSnapshot)) == 11
     kisa = client.get('/api/v1/offline-intelligence/kisa', params={'q': 'demo nac'}).json()
     assert kisa['total'] == 1 and kisa['items'][0]['nttId'] == '71335' and kisa['sources'][0]['id'] == 'kisa'
     assert client.get('/api/v1/offline-intelligence/kisa', params={'board': 'B0000133'}).json()['total'] == 0
@@ -49,7 +49,7 @@ def test_exact_evidence_fresh_stale_supplier_conflict_and_oval(setup, tmp_path):
     ref = findings[0]['offlineReference']
     assert ref['supplierVexConflict'] and ref['ssvcRecommendation']['inputs'] == {'exploitation':'active','automatable':'yes'}
     assert ref['cwe'][0]['status'] == 'known'
-    assert components[0]['offlineReference']['lifecycle'][0]['endOfLife']
+    assert 'lifecycle' not in components[0]['offlineReference']
     assert components[0]['offlineReference']['licenses'][0]['status'] == 'known'
     assert components[0]['offlineReference']['cpe'] and components[0]['offlineReference']['cpeMatch']
     assert summary['automaticVexSuppression'] is False
@@ -166,20 +166,18 @@ def test_signed_bundle_rollback_and_removal_retire_policy_epss_but_keep_history(
     assert db.scalar(select(func.count()).select_from(OfflineReferenceSnapshot)) == 2
 
 
-def test_reference_metadata_and_lifecycle_never_cross_distribution_architecture_or_subpath():
+def test_reference_metadata_never_crosses_distribution_architecture_or_subpath():
     from koda_tracker.offline_intelligence import FORMAT
     source = {'id':'packages','status':'fresh','dataDate':'2026-10-19'}
     purl = 'pkg:deb/debian/openssl@1.0?arch=amd64&distro=debian-12#lib'
     components = [{'name':'openssl','version':'1.0','purl':value} for value in [purl, 'pkg:deb/debian/openssl@1.0?arch=arm64&distro=debian-11#lib', 'pkg:deb/debian/openssl@1.0?arch=amd64&distro=debian-12#other']]
     metadata = {'sourceId':'packages','purl':purl,'currentVersion':'1.0','latestVersion':'9.0','versionDistance':999,'status':'fresh','fetchedAt':AT.isoformat(),'expiresAt':(AT+timedelta(days=1)).isoformat()}
-    lifecycle = {'sourceId':'packages','product':'openssl','cycle':'1','identifiers':[{'type':'purl','id':'pkg:deb/debian/openssl?arch=amd64&distro=debian-12#lib'}],'isEol':True}
-    document = {'format':FORMAT,'datasets':{'package-metadata':{'sources':[source],'records':[metadata]},'lifecycle':{'sources':[source],'records':[lifecycle]}}}
+    document = {'format':FORMAT,'datasets':{'package-metadata':{'sources':[source],'records':[metadata]}}}
     enriched, _, _ = enrich_reference_context(components,[],document,at=AT)
     assert enriched[0]['packageMetadata']['versionDistance'] == 999
-    assert enriched[0]['offlineReference']['lifecycle']
     for component in enriched[1:]:
         assert 'packageMetadata' not in component and not component.get('properties')
-        assert not component['offlineReference']['packageMetadata'] and not component['offlineReference']['lifecycle']
+        assert not component['offlineReference']['packageMetadata']
 
 
 def test_bundle_rollback_preserves_newer_manual_pointer_and_epss_same_source_id(setup, tmp_path):

@@ -36,7 +36,7 @@ def test_fresh_signed_bootstrap_creates_approval_and_projects_reference_database
     current = (root / "current").resolve()
     assert all((current / name).is_file() for name in ("approved-metadata.env", "approved-manifest.sha256", "approved-manifest.sha256.sig"))
     assert_approved_release(settings, current)
-    assert db.scalar(select(func.count()).select_from(OfflineReferenceSnapshot)) == 12
+    assert db.scalar(select(func.count()).select_from(OfflineReferenceSnapshot)) == 11
     assert db.get(VulnerabilityIntelligence, "CVE-2026-12345").document["epss"] == .8
     assert db.get(SbomRun, run.id) is not None and db.get(AnalysisRevision, revision.id) is not None
     assert db.scalar(select(func.count()).select_from(User)) == 2

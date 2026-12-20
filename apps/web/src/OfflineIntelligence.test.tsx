@@ -32,13 +32,13 @@ it("submits exact non-PURL response target and preserves explicit stale evidence
 });
 
 it("shows readable current component evidence and explicit OVAL review outcomes", async () => {
-  vi.mocked(request).mockResolvedValue({revisionId:"rev",analysisReady:true,snapshotChanged:false,summary:manifest,components:[{name:"example-alpha",version:"1.0",purl:"pkg:pypi/example-alpha@1.0",offlineReference:{lifecycle:[{endOfLife:true,source:{status:"fresh"},record:{eolDate:"2025-01-01"}}],packageMetadata:[{source:{status:"fresh"},record:{latestVersion:"2.0",status:"fresh",fetchedAt:"2026-10-19T00:00:00Z",expiresAt:"2999-01-01T00:00:00Z"}}],licenses:[{id:"MIT",status:"known"}],cpe:[{}],cpeMatch:[{}]}},{name:"missing",version:"1.0",offlineReference:{}}],findings:[{id:"CVE-1",component:"example-alpha",offlineReference:{cwe:[{}],ubuntuOval:[{evaluation:{status:"affected_review",reason:"dpkginfo_subset_evaluated"}}]}},{id:"CVE-2",component:"missing",offlineReference:{ubuntuOval:[{evaluation:{status:"unknown",reason:"dpkg_unavailable"}}]}}]} as never);
+  vi.mocked(request).mockResolvedValue({revisionId:"rev",analysisReady:true,snapshotChanged:false,summary:manifest,components:[{name:"example-alpha",version:"1.0",purl:"pkg:pypi/example-alpha@1.0",offlineReference:{packageMetadata:[{source:{status:"fresh"},record:{latestVersion:"2.0",status:"fresh",fetchedAt:"2026-10-19T00:00:00Z",expiresAt:"2999-01-01T00:00:00Z"}}],licenses:[{id:"MIT",status:"known"}],cpe:[{}],cpeMatch:[{}]}},{name:"missing",version:"1.0",offlineReference:{}}],findings:[{id:"CVE-1",component:"example-alpha",offlineReference:{cwe:[{}],ubuntuOval:[{evaluation:{status:"affected_review",reason:"dpkginfo_subset_evaluated"}}]}},{id:"CVE-2",component:"missing",offlineReference:{ubuntuOval:[{evaluation:{status:"unknown",reason:"dpkg_unavailable"}}]}}]} as never);
   render(<OfflineRunEvidence runId="run" canRespond={false} canViewResponses={false} />);
   expect(await screen.findByRole("table",{name:"구성요소별 오프라인 자료 활용"})).toHaveClass("tracker-evidence-components");
   expect(screen.getByRole("table",{name:"구성요소별 오프라인 자료 활용"}).closest(".tracker-table-scroll")).not.toBeNull();
   expect(screen.getByRole("table",{name:"취약점별 오프라인 자료 활용"})).toHaveClass("tracker-evidence-findings");
   expect(screen.getByRole("table",{name:"취약점별 오프라인 자료 활용"}).closest(".tracker-table-scroll")).not.toBeNull();
-  expect(screen.getByText("지원 종료 · 2025-01-01")).toBeInTheDocument();
+  expect(screen.queryByText("지원 종료 근거")).not.toBeInTheDocument();
   expect(screen.getByText("유효한 관측 근거 · 자료 기준일 내")).toBeInTheDocument();
   expect(screen.getByText("MIT · 사전 확인")).toBeInTheDocument();
   expect(screen.getByText("사전 1개 / 적용 문자열 1개")).toBeInTheDocument();

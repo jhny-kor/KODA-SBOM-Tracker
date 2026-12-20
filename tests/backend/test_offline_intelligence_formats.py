@@ -32,13 +32,16 @@ KISA = {"format": "koda-kisa-boho-v1", "board": "B0000302", "boardName": "취약
 ]}
 
 
+# Retired endoflife.date kind still present in archives built before 2026-12-20.
+LEGACY_LIFECYCLE = json.dumps({"schema_version": "1.2.1", "generated_at": AT.isoformat(), "last_modified": "2020-01-01T00:00:00Z", "result": {"name": "demo", "identifiers": [{"type": "purl", "id": "pkg:pypi/demo"}], "releases": [{"name": "1", "eolFrom": "2025-01-01", "isEol": True, "latest": {"name": "1.9", "date": "2024-10-01"}}]}}).encode()
+
+
 def fixtures():
     return {
         "epss": f"#model_version:v2025.03.14,score_date:{DATE}T00:00:00+0000\ncve,epss,percentile\n{CVE},.8,.99\n".encode(),
         "vulnrichment": json.dumps({"cveMetadata": {"cveId": CVE}, "containers": {"adp": [{"providerMetadata": {"shortName": "CISA-ADP"}, "metrics": [{"other": {"type": "ssvc", "content": {"version": "2.0.3", "timestamp": AT.isoformat(), "role": "CISA Coordinator", "options": [{"Exploitation": "Active"}, {"Automatable": "Yes"}, {"Technical Impact": "Total"}]}}}]}]}}).encode(),
         "csaf": json.dumps({"document": {"csaf_version": "2.0", "tracking": {"id": "vendor-2026-1", "current_release_date": AT.isoformat()}}, "product_tree": {"branches": [{"category": "product_name", "name": "Demo", "product": {"product_id": "demo-1", "name": "Demo 1.0", "product_identification_helper": {"purl": PURL}}}]}, "vulnerabilities": [{"cve": CVE, "product_status": {"known_affected": ["demo-1", "unresolved"]}, "remediations": [{"category": "vendor_fix", "details": "Upgrade 2.0", "product_ids": ["demo-1"]}]}]}).encode(),
         "vex": json.dumps({"@context": "https://openvex.dev/ns/v0.2.0", "@id": "https://vendor.test/vex/1", "timestamp": AT.isoformat(), "statements": [{"vulnerability": {"name": CVE}, "products": [{"@id": PURL}], "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path"}]}).encode(),
-        "lifecycle": json.dumps({"schema_version": "1.2.1", "generated_at": AT.isoformat(), "last_modified": "2020-01-01T00:00:00Z", "result": {"name": "demo", "identifiers": [{"type": "purl", "id": "pkg:pypi/demo"}], "releases": [{"name": "1", "eolFrom": "2025-01-01", "isEol": True, "latest": {"name": "1.9", "date": "2024-10-01"}}]}}).encode(),
         "cpe-dictionary": json.dumps({"timestamp": AT.isoformat(), "products": [{"cpe": {"cpeNameId": "id-1", "cpeName": CPE, "deprecated": False, "titles": [{"title": "Demo 1.0"}]}}]}).encode(),
         "cpe-match": json.dumps({"timestamp": AT.isoformat(), "matchStrings": [{"matchString": {"criteria": CPE, "matchCriteriaId": "match-1", "status": "Active", "versionEndExcluding": "2.0", "matches": [{"cpeName": CPE, "cpeNameId": "id-1"}]}}]}).encode(),
         "cwe": f'<Weakness_Catalog Date="{DATE}"><Weaknesses><Weakness ID="79" Name="XSS" Abstraction="Base" Status="Stable"><Description>Output encoding issue</Description><Mapping_Notes><Usage>Allowed</Usage></Mapping_Notes></Weakness></Weaknesses><Categories><Category ID="1" Name="not a weakness"/></Categories></Weakness_Catalog>'.encode(),
@@ -74,8 +77,6 @@ def test_all_publisher_formats_have_exact_identifiers_and_original_proof(tmp_pat
     assert result["datasets"]["csaf"]["records"][0]["purl"] == PURL
     assert result["datasets"]["csaf"]["records"][1]["supported"] is False
     assert result["datasets"]["vex"]["records"][0]["status"] == "not_affected"
-    assert result["datasets"]["lifecycle"]["sources"][0]["dataDate"] == DATE
-    assert result["datasets"]["lifecycle"]["records"][0]["isEol"] is True
     assert result["datasets"]["cwe"]["records"] == [{"id": 79, "name": "XSS", "status": "Stable", "abstraction": "Base", "description": "Output encoding issue", "mappingUsage": ["Allowed"], "sourceId": "cwe"}]
     assert result["datasets"]["spdx"]["records"][1]["licenseType"] == "exception"
     oval = result["datasets"]["ubuntu-oval"]["records"][0]
@@ -122,7 +123,7 @@ def test_oval_unsupported_variables_are_preserved_as_unknown():
 
 
 def test_malformed_duplicate_json_entities_and_bombs_are_rejected(monkeypatch):
-    for kind, raw in [("lifecycle", b'{"result":{},"result":{}}'), ("cwe", b'<!DOCTYPE x [<!ENTITY y "bad">]><Weakness_Catalog>&y;</Weakness_Catalog>')]:
+    for kind, raw in [("csaf", b'{"document":{},"document":{}}'), ("cwe", b'<!DOCTYPE x [<!ENTITY y "bad">]><Weakness_Catalog>&y;</Weakness_Catalog>')]:
         with pytest.raises(ValueError):
             parser.normalize_source(kind, raw, {"id": "bad", "dataDate": DATE})
     monkeypatch.setattr(parser, "MAX_FILE_BYTES", 100)
@@ -140,16 +141,17 @@ def test_source_status_tracks_stale_and_future_without_redating():
 def test_collector_is_local_by_default_atomic_and_raw_sources_are_bundle_ready(tmp_path):
     spec = importlib.util.spec_from_file_location("collector", Path(__file__).parents[2] / "scripts/collect-offline-intelligence.py")
     collector = importlib.util.module_from_spec(spec); spec.loader.exec_module(collector)
-    raw = fixtures()["lifecycle"]
+    raw = fixtures()["spdx"]
+    url = "https://raw.githubusercontent.com/spdx/license-list-data/main/json/licenses.json"
     (tmp_path / "source.json").write_bytes(raw)
-    descriptor = {"sources": [{"id": "demo", "kind": "lifecycle", "path": "source.json", "sourceUrl": "https://endoflife.date/api/v1/products/demo/", "fetchedAt": AT.isoformat()}]}
+    descriptor = {"sources": [{"id": "demo", "kind": "spdx", "path": "source.json", "sourceUrl": url, "fetchedAt": AT.isoformat()}]}
     index = collector.collect(descriptor, tmp_path / "out", base=tmp_path, inline=True)
     result = parser.load_intelligence(index.parent, at=AT)
-    assert result["datasets"]["lifecycle"]["records"][0]["product"] == "demo"
+    assert result["datasets"]["spdx"]["records"][0]["id"] == "MIT"
     assert parser.validate_document(json.loads(index.read_text()), at=AT)
     with pytest.raises(ValueError, match="exists"):
         collector.collect(descriptor, tmp_path / "out", base=tmp_path)
-    descriptor["sources"][0].pop("path"); descriptor["sources"][0]["url"] = "https://endoflife.date/api/v1/products/demo/"
+    descriptor["sources"][0].pop("path"); descriptor["sources"][0]["url"] = url
     with pytest.raises(ValueError, match="--fetch"):
         collector.collect(descriptor, tmp_path / "rejected")
     assert not (tmp_path / "rejected").exists()
@@ -220,3 +222,18 @@ def test_kisa_notice_keeps_every_fix_row_verbatim():
         {"cve": "", "product": "Demo NAC", "affected": "4.0 ~ 4.0.155", "fixed": "4.0.156 이상"},
         {"cve": "", "product": "Demo NAC", "affected": "5.0 ~ 5.0.42", "fixed": "11.0.30 이상"},
     ]
+
+
+def test_retired_lifecycle_kind_is_not_collected_and_old_archives_drop_it(tmp_path):
+    spec = importlib.util.spec_from_file_location("collector_retired", Path(__file__).parents[2] / "scripts/collect-offline-intelligence.py")
+    collector = importlib.util.module_from_spec(spec); spec.loader.exec_module(collector)
+    assert "lifecycle" not in parser.KINDS and "endoflife.date" not in collector.HOSTS
+    (tmp_path / "source.json").write_bytes(LEGACY_LIFECYCLE)
+    descriptor = {"sources": [{"id": "demo", "kind": "lifecycle", "path": "source.json", "sourceUrl": "https://endoflife.date/api/v1/products/demo/", "fetchedAt": AT.isoformat()}]}
+    with pytest.raises(ValueError, match="invalid kind"):
+        collector.collect(descriptor, tmp_path / "out", base=tmp_path)
+    (tmp_path / "bundle").mkdir()
+    value = document(tmp_path / "bundle", inline=True)
+    value["datasets"]["lifecycle"] = {"sources": [{"id": "old"}], "records": [{"sourceId": "old", "product": "demo", "cycle": "1"}]}
+    result = parser.validate_document(value, at=AT)
+    assert set(result["datasets"]) == parser.KINDS

@@ -22,13 +22,17 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 FORMAT = "koda-offline-intelligence-v1"
-KINDS = frozenset({"epss", "vulnrichment", "csaf", "vex", "ubuntu-oval", "lifecycle", "cpe-dictionary", "cpe-match", "cwe", "spdx", "package-metadata", "kisa"})
+KINDS = frozenset({"epss", "vulnrichment", "csaf", "vex", "ubuntu-oval", "cpe-dictionary", "cpe-match", "cwe", "spdx", "package-metadata", "kisa"})
+# Kinds no longer collected or used. Older archives that still carry them are
+# accepted and the dataset is dropped: endoflife.date EOL dates are community
+# transcriptions without per-date vendor sources.
+RETIRED_KINDS = frozenset({"lifecycle"})
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_SOURCE_BYTES = 512 * 1024 * 1024
 MAX_RECORDS = 1_000_000
 MAX_SOURCES = 4096
 CVE = re.compile(r"CVE-\d{4}-\d{4,}")
-DEFAULT_AGES = {"epss": 7, "vulnrichment": 30, "csaf": 90, "vex": 90, "ubuntu-oval": 30, "lifecycle": 30,
+DEFAULT_AGES = {"epss": 7, "vulnrichment": 30, "csaf": 90, "vex": 90, "ubuntu-oval": 30,
                 "cpe-dictionary": 365, "cpe-match": 30, "cwe": 365, "spdx": 365, "package-metadata": 30, "kisa": 30}
 # KISA boho.or.kr boards collected as advisories: board ID -> (name, menuNo).
 KISA_BOARDS = {"B0000302": ("취약점 정보", "205023"), "B0000133": ("보안공지", "205020")}
@@ -240,19 +244,6 @@ def _vex(payload):
                             "remediation": statement.get("action_statement", ""), "issuedAt": statement.get("timestamp") or payload.get("timestamp"),
                             "supported": bool(identifiers.get("purl") or identifiers.get("cpe23") or identifier.startswith(("pkg:", "cpe:2.3:")))})
     return records, payload.get("timestamp")
-
-
-def _lifecycle(payload):
-    result = payload.get("result")
-    if not str(payload.get("schema_version", "")).startswith("1.") or not isinstance(result, dict) or not isinstance(result.get("releases"), list):
-        raise ValueError("endoflife.date v1 product detail required")
-    records = []
-    for release in result["releases"]:
-        latest = release.get("latest") or {}
-        records.append({"product": result.get("name"), "cycle": str(release.get("name", "")), "identifiers": result.get("identifiers", []),
-                        "eolDate": release.get("eolFrom"), "isEol": release.get("isEol"), "latestVersion": latest.get("name"),
-                        "latestDate": latest.get("date"), "eoasDate": release.get("eoasFrom")})
-    return records, payload.get("generated_at") or payload.get("last_modified")
 
 
 class _KisaBody(HTMLParser):
@@ -483,7 +474,6 @@ def _normalize_source(kind: str, raw: bytes, source: dict) -> dict:
     elif kind == "vulnrichment": records, publisher_date = _vulnrichment(payload)
     elif kind == "csaf": records, publisher_date = _csaf(payload)
     elif kind == "vex": records, publisher_date = _vex(payload)
-    elif kind == "lifecycle": records, publisher_date = _lifecycle(payload)
     elif kind == "ubuntu-oval": records, publisher_date = _oval(raw)
     elif kind == "kisa": records, publisher_date = _kisa(payload)
     else: records, publisher_date = _references(kind, raw, payload)
@@ -497,7 +487,7 @@ def _normalize_source(kind: str, raw: bytes, source: dict) -> dict:
     envelope = payload if isinstance(payload, dict) else {}
     versions = {"epss": "FIRST-EPSS-daily-CSV", "vulnrichment": "CVE5-CISA-ADP", "csaf": "CSAF-" + str(envelope.get("document", {}).get("csaf_version", "unknown")),
                 "vex": "CycloneDX-" + str(envelope.get("specVersion", "unknown")) if envelope.get("bomFormat") == "CycloneDX" else "OpenVEX-0.2",
-                "ubuntu-oval": "OVAL5-dpkginfo-subset", "lifecycle": "endoflife-v" + str(envelope.get("schema_version", "unknown")),
+                "ubuntu-oval": "OVAL5-dpkginfo-subset",
                 "cpe-dictionary": "NVD-CPE-2.0" if payload is not None else "CPE-Dictionary-2.3", "cpe-match": "NVD-CPEMatch-2.0",
                 "cwe": "CWE-Catalog-XML", "spdx": "SPDX-LicenseList-" + str(envelope.get("licenseListVersion", "unknown")), "package-metadata": "koda-package-metadata-v1",
                 "kisa": "KISA-boho-v1"}
@@ -536,13 +526,6 @@ def _validate_record(kind, row):
             raise ValueError("invalid supplier status")
         if row["supported"] and not (str(row.get("purl", "")).startswith("pkg:") or str(row.get("cpe", "")).startswith("cpe:2.3:")):
             raise ValueError("supplier products require exact identifiers")
-    elif kind == "lifecycle":
-        if not isinstance(row.get("product"), str) or not row["product"] or not isinstance(row.get("cycle"), str):
-            raise ValueError("invalid lifecycle identity")
-        if row.get("eolDate") is not None:
-            _day(row["eolDate"])
-        if row.get("isEol") is not None and type(row["isEol"]) is not bool:
-            raise ValueError("invalid lifecycle EOL status")
     elif kind == "cpe-dictionary":
         if not str(row.get("cpeName", "")).startswith("cpe:2.3:"):
             raise ValueError("invalid dictionary CPE")
@@ -576,6 +559,8 @@ def validate_document(document: dict, root: Path | None = None, *, at=None) -> d
         raise ValueError("koda-offline-intelligence-v1 document required")
     _time(document.get("createdAt"))
     result = copy.deepcopy(document)
+    for kind in RETIRED_KINDS:
+        result["datasets"].pop(kind, None)
     total = total_bytes = total_records = 0
     at = at or datetime.now(timezone.utc)
     for kind, dataset in result["datasets"].items():

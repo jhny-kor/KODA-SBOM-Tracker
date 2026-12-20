@@ -43,7 +43,6 @@ CVE-2021-44228,0.94,0.99
 | `csaf` | [CSAF 2.0/2.1 JSON](https://docs.oasis-open.org/csaf/csaf/v2.1/csaf-v2.1.html). product ID에 연결된 명시적 PURL/CPE와 제품별 CVE 상태·조치 근거. 식별자가 없는 관계·범위는 미확정 |
 | `vex` | [OpenVEX v0.2](https://github.com/openvex/spec) 또는 CycloneDX JSON VEX. 명시적 제품 식별자·CVE가 있는 문장. 복잡한 범위·하위 제품의 확장 해석은 지원하지 않으며 승인된 기존 VEX 검토 절차를 대신하지 않음 |
 | `ubuntu-oval` | [Ubuntu OVAL](https://ubuntu.com/security/oval) XML, gzip/bzip2. 고정 이름 `dpkginfo_object`·고정 EVR state·AND/OR·negate subset. 변수, 다른 test/object, extend_definition 및 빈 조건은 `supported=false`; 정확한 Ubuntu 릴리스·패키지 인벤토리와 dpkg 비교가 없으면 unknown |
-| `lifecycle` | [endoflife.date API v1](https://endoflife.date/docs/api/v1/) 단일 제품 상세 응답. product/cycle/identifiers/EOL/latest와 공급자 `generated_at`을 보존. 구형 `/api/product.json` 배열은 거절 |
 | `cpe-dictionary` | NVD CPE API 2.0 `products` 응답 또는 CPE 2.3 dictionary XML. CPE 이름·ID·제목·폐기 상태 |
 | `cpe-match` | NVD Match Criteria API 2.0 `matchStrings` 응답. criteria·matchCriteriaId·포함/제외 버전 경계·CPE 목록 |
 | `cwe` | CWE Catalog XML의 Weakness. Category/View는 약점으로 가져오지 않음 |
@@ -65,14 +64,6 @@ CVE-2021-44228,0.94,0.99
       "sourceUrl": "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz",
       "fetchedAt": "2026-10-19T01:00:00Z",
       "maxAgeDays": 7
-    },
-    {
-      "id": "python-lifecycle",
-      "kind": "lifecycle",
-      "path": "python-v1.json",
-      "sourceUrl": "https://endoflife.date/api/v1/products/python/",
-      "fetchedAt": "2026-10-19T01:00:00Z",
-      "maxAgeDays": 30
     }
   ]
 }
@@ -87,7 +78,7 @@ python3 scripts/collect-offline-intelligence.py \
 
 관리자 JSON 반입용 파일은 `--inline`을 추가해 생성합니다. 이때 sources에 `rawBase64` 원본을 포함합니다. 원본 없이 만들어진 정규화 JSON만으로 공개 악용 사실이나 공급자 영향 없음 선언을 반입할 수 없습니다. 서버는 원본 해시·크기와 정규화 행의 재생성 결과를 검사합니다. 원본 해시 검증은 공급자 서명 인증이 아니므로 출처를 승인하는 반입 절차가 필요합니다.
 
-연결망에서 직접 수집할 spec은 `path` 대신 `url`을 사용하고 `--fetch`를 명시합니다. 기본 허용 호스트는 CISA/CVE·SPDX의 승인된 raw GitHub 경로, FIRST, NVD, Canonical, CWE, endoflife.date입니다. 다른 공급자는 `--allow-host security.vendor.example`처럼 운영자가 공개 HTTPS 호스트를 명시해야 합니다. 인증정보가 들어간 URL·프록시 환경 사용은 차단하며, 리다이렉트는 각 대상의 HTTPS·허용 호스트를 검사해 최대 5회만 허용하고 경로를 기록합니다. 인증이 필요한 공급원은 승인된 외부 도구로 확보한 뒤 로컬 파일로 정규화하세요.
+연결망에서 직접 수집할 spec은 `path` 대신 `url`을 사용하고 `--fetch`를 명시합니다. 기본 허용 호스트는 CISA/CVE·SPDX의 승인된 raw GitHub 경로, FIRST, NVD, Canonical, CWE입니다. 다른 공급자는 `--allow-host security.vendor.example`처럼 운영자가 공개 HTTPS 호스트를 명시해야 합니다. 인증정보가 들어간 URL·프록시 환경 사용은 차단하며, 리다이렉트는 각 대상의 HTTPS·허용 호스트를 검사해 최대 5회만 허용하고 경로를 기록합니다. 인증이 필요한 공급원은 승인된 외부 도구로 확보한 뒤 로컬 파일로 정규화하세요.
 
 NVD CPE API의 여러 페이지는 해당 source에 `"paginate": true, "maxPages": 10`을 지정합니다. 페이지 사이 6.5초 간격을 두며 모든 페이지 원본과 실제 URL을 보존합니다. 허용 페이지 수 안에 끝나지 않으면 결과를 게시하지 않습니다. 제품·CVE로 범위를 좁힌 API 조회에 사용하세요. 원본 한 파일/압축 해제 128MiB, 전체 원본 512MiB, 최대 4,096개 공급원·총 100만 행으로 제한합니다. 이 범위를 넘는 전체 CPE Match 대형 덤프는 지원하지 않습니다. 작은 제품별 반입 묶음으로 나누세요.
 
@@ -132,5 +123,5 @@ KISA 보호나라의 RSS는 최근 10건의 제목·링크만 제공합니다. �
 
 - **설정 → 취약점 데이터 → KISA**에서 반입한 공지를 CVE·제목·제품명과 게시판으로 검색합니다. NVD 등재 여부와 상관없이 KISA 게재 사실을 확인할 수 있습니다. `vulnerability.view` 또는 `metadata.view` 권한이 필요합니다.
 - 회차 검사기의 **KISA** 열은 KEV처럼 해당 CVE가 KISA 공지에 실렸는지 표시합니다.
-- Grype·사내 취약점 DB가 제안 버전을 주지 않은 취약점에만 KISA 해결 버전을 `4.0.156 이상 (KISA)`처럼 원문 그대로 표시합니다. 한 CVE에 여러 제품 계열이 있으면 모든 행을 표시합니다. KISA 해결 버전은 호환성 확인과 정책 판정에 사용하지 않습니다.
+- KISA 해결 버전은 Grype·사내 취약점 DB의 제안 버전과 같든 다르든 항상 별도 행에 `4.0.156 이상 (KISA)`처럼 원문 그대로 표시합니다. 한 CVE에 여러 제품 계열이 있으면 모든 행을 표시합니다. KISA 해결 버전은 호환성 확인과 정책 판정에 사용하지 않습니다.
 - 반입 후 새 분석에서 표시됩니다. 수집에 실패하면 통합 자료는 KISA 없이 만들어지고 `collection.json`의 누락 종류에 `kisa`가 기록됩니다.

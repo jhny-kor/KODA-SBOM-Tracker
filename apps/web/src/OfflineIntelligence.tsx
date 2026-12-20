@@ -13,7 +13,6 @@ type Impact = {coverage?: {page: number; size: number; totalProjects: number; re
 type ReferenceSource = {status?: string; dataDate?: string};
 type ReferenceEvidence<T> = {source?: ReferenceSource; record: T};
 type ComponentReference = {
-  lifecycle?: (ReferenceEvidence<{cycle?: string; eolDate?: string; latestVersion?: string}> & {endOfLife?: boolean})[];
   packageMetadata?: ReferenceEvidence<{latestVersion?: string; status?: string; fetchedAt?: string; expiresAt?: string}>[];
   licenses?: {id: string; status: string}[];
   cpe?: unknown[];
@@ -34,10 +33,9 @@ const ovalLabels: Record<string, string> = {affected_review: "영향 있음 (검
 const ovalReasons: Record<string, string> = {exact_ubuntu_platform_required: "정확한 Ubuntu 재고 필요", unsupported_oval_construct: "미지원 OVAL 조건", dpkg_unavailable: "dpkg 없음", unsupported_or_incomplete_inventory: "조건·재고 불충분", context_evaluation_budget_exceeded: "평가 범위 초과"};
 function ComponentReferenceTable({components}: {components: Component[]}) {
   const { start, end, pagination } = useDetailPage(components.length);
-  return <><h4>구성요소 자료 활용 현황 · 현재 반입 자료</h4><div className="table-scroll tracker-table-scroll" role="region" aria-label="구성요소 자료 가로 스크롤" tabIndex={0}><ResizableTable className="tracker-evidence-table tracker-evidence-components" aria-label="구성요소별 오프라인 자료 활용"><thead><tr><th>구성요소 / PURL</th><th>지원 종료 근거</th><th>패키지 최신 버전 관측</th><th>SPDX 라이선스 사전</th><th>CPE 사전 / 적용 문자열</th></tr></thead><tbody>{components.slice(start, end).map((component, index) => {
+  return <><h4>구성요소 자료 활용 현황 · 현재 반입 자료</h4><div className="table-scroll tracker-table-scroll" role="region" aria-label="구성요소 자료 가로 스크롤" tabIndex={0}><ResizableTable className="tracker-evidence-table tracker-evidence-components" aria-label="구성요소별 오프라인 자료 활용"><thead><tr><th>구성요소 / PURL</th><th>패키지 최신 버전 관측</th><th>SPDX 라이선스 사전</th><th>CPE 사전 / 적용 문자열</th></tr></thead><tbody>{components.slice(start, end).map((component, index) => {
     const ref = component.offlineReference;
     return <tr key={`${component.purl || component.name}-${start + index}`}><td>{component.name || "이름 미확인"} {component.version}<small className="workflow-id">{component.purl || "PURL 미제공"}</small></td>
-      <td>{ref?.lifecycle?.length ? ref.lifecycle.map((entry, offset) => <div key={offset}>{entry.endOfLife === true ? "지원 종료" : entry.endOfLife === false ? "지원 종료 아님 (관측)" : "지원 종료 여부 미확인"}{entry.record.eolDate ? ` · ${entry.record.eolDate}` : ""}<small className="workflow-id">{sourceState(entry.source)}</small></div>) : "일치 근거 없음"}</td>
       <td>{ref?.packageMetadata?.length ? ref.packageMetadata.map((entry, offset) => {
         const expiresAt = zonedTimestamp(entry.record.expiresAt), fetchedAt = zonedTimestamp(entry.record.fetchedAt), now = Date.now();
         const expired = expiresAt !== null && expiresAt <= now;

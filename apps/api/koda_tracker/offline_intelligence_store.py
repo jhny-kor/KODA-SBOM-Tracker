@@ -44,8 +44,9 @@ def active_reference_document(db, *, at=None, kinds=None, _include_unavailable=F
     query = select(OfflineReferenceSnapshot).join(
         OfflineReferenceCurrent, OfflineReferenceCurrent.snapshot_id == OfflineReferenceSnapshot.id
     ).order_by(OfflineReferenceSnapshot.kind, OfflineReferenceSnapshot.source_id)
-    if kinds is not None:
-        query = query.where(OfflineReferenceSnapshot.kind.in_(kinds))
+    from .offline_intelligence import KINDS
+    # Snapshots of retired kinds stay in history but are no longer served.
+    query = query.where(OfflineReferenceSnapshot.kind.in_(KINDS if kinds is None else set(kinds) & KINDS))
     rows = db.scalars(query).all()
     for row in rows:
         dataset = row.document["datasets"][row.kind]
@@ -184,8 +185,8 @@ def import_reference_document(db, document, *, actor, origin="manual", request_r
     affected = 0
     if imported and request_reanalysis:
         from .project_catalog import request_native_reanalysis
-        # Reference data affects discovery explanations, identities, licence and
-        # lifecycle evidence even when the CVE set is unchanged. Re-evaluate all
+        # Reference data affects discovery explanations, identities and licence
+        # evidence even when the CVE set is unchanged. Re-evaluate all
         # active imported runs; durable intents handle queue capacity safely.
         run_ids = list(db.scalars(select(SbomRun.id).where(SbomRun.archived_at.is_(None))))
         affected = request_native_reanalysis(db, "offline-reference", run_ids, reason="offline_reference_update")
