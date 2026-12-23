@@ -48,7 +48,7 @@ CVE-2021-44228,0.94,0.99
 | `cwe` | CWE Catalog XML의 Weakness. Category/View는 약점으로 가져오지 않음 |
 | `spdx` | SPDX license-list-data의 `licenses.json` 및 `exceptions.json`. 라이선스·예외 ID, 폐기 여부·이름을 보존. 법적 호환성 판정은 수행하지 않음 |
 | `package-metadata` | 기존 `koda-package-metadata-v1` 내보내기 JSON. PURL·현재 버전과 원래 관측·만료 시각을 보존 |
-| `kisa` | KISA 보호나라 [취약점 정보](https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000302&menuNo=205023) 전체와 [보안공지](https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000133&menuNo=205020) 2010년 이후 게시물. 게시판별 `koda-kisa-boho-v1` 스냅샷에 게시글 본문 HTML을 보존하고, CVE가 있는 게시물만 CVE·CVSS 표·제품·영향 버전·해결 버전 표로 정규화. 해결 버전 문구는 원문 그대로 유지 |
+| `kisa` | KISA 보호나라 [취약점 정보](https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000302&menuNo=205023) 전체와 [보안공지](https://www.boho.or.kr/kr/bbs/list.do?bbsId=B0000133&menuNo=205020) 전체. 게시판별 `koda-kisa-boho-v1` 스냅샷에 게시글 본문 HTML을 보존하고, CVE가 있는 게시물만 CVE·CVSS 표·제품·영향 버전·해결 버전 표로 정규화. 해결 버전 문구는 원문 그대로 유지 |
 
 이 파서는 전체 CSAF/OVAL/CPE 표준 적합성 인증기가 아닙니다. 명시된 subset을 정규화하고 해석하지 못하는 조건은 unknown 근거로 보존합니다. 파일별 원본·정규화 결과 일치를 검증하므로 알 수 없는 조건을 임의로 영향 없음·수정 완료로 변환하지 않습니다.
 

@@ -18,8 +18,6 @@ from urllib.request import Request, urlopen
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 BASE = "https://www.boho.or.kr"
-# None collects the whole board; a date stops at notices older than it.
-SINCE = {"B0000302": None, "B0000133": "2010-01-01"}
 # Notices are sometimes amended, so recent bodies are refetched instead of cached.
 REFRESH_DAYS = 90
 MAX_PAGES = 1000
@@ -70,7 +68,17 @@ def list_rows(html: str) -> list[tuple[str, str, str]]:
     return rows
 
 
-def body_html(html: str) -> str:
+def list_total(html: str) -> int:
+    match = re.search(r"총 게시물\s*<strong>\s*([\d,]+)\s*</strong>", html)
+    if match is None:
+        raise ValueError("KISA list total not found")
+    return int(match.group(1).replace(",", ""))
+
+
+def body_html(html: str, identifier: str) -> str:
+    # A missing notice also answers HTTP 200, with an empty page skeleton and nttId 0.
+    if re.search(rf'<input\b[^>]*\bname="nttId"[^>]*\bvalue="{identifier}"', html) is None:
+        raise ValueError(f"KISA notice {identifier} is missing")
     # The body is followed by an inline SNS-share script and the prev/next navigation.
     match = re.search(r'<div class="content_html">(.*?)(?=<script|<nav|<!-- 이전)', html, re.DOTALL)
     if match is None:
@@ -78,7 +86,7 @@ def body_html(html: str) -> str:
     return match.group(1).strip()
 
 
-def crawl_board(board: str, cache: Path, *, boards, since=None, get=fetch, delay=0.5, today=None, log=print) -> dict:
+def crawl_board(board: str, cache: Path, *, boards, get=fetch, delay=0.5, today=None, log=print) -> dict:
     name, menu = boards[board]
     today = today or datetime.now(UTC).date()
     refresh = (today - timedelta(days=REFRESH_DAYS)).isoformat()
@@ -87,48 +95,53 @@ def crawl_board(board: str, cache: Path, *, boards, since=None, get=fetch, delay
     # The previous run's complete list lets this run stop at the first page of
     # already-known old notices instead of walking every list page again.
     try:
-        index = json.loads(index_file.read_text(encoding="utf-8"))
-        known = index["notices"] if index.get("since") == since else []
-        known_ids = {notice["nttId"] for notice in known}
+        saved = json.loads(index_file.read_text(encoding="utf-8"))["notices"]
+        known = [notice for notice in saved if (folder / f"{notice['nttId']}.html").is_file()]
+        # A lost body file means the whole list is walked again to find that notice.
+        known_ids = {notice["nttId"] for notice in known} if len(known) == len(saved) else set()
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         known, known_ids = [], set()
     notices, seen = [], set()
     for page in range(1, MAX_PAGES + 1):
-        rows = []
-        for row in list_rows(get(f"{BASE}/kr/bbs/list.do?bbsId={board}&menuNo={menu}&pageIndex={page}")):
+        rows, html = [], get(f"{BASE}/kr/bbs/list.do?bbsId={board}&menuNo={menu}&pageIndex={page}")
+        if page == 1:
+            total = list_total(html)
+        for row in list_rows(html):
             if row[0] not in seen:  # pinned notices repeat on every page, and once more on page 1
                 seen.add(row[0])
                 rows.append(row)
-        if not rows:
-            break  # Past the last page only pinned notices (already seen) remain.
-        notices.extend({"nttId": identifier, "noticeDate": day, "title": title} for identifier, day, title in rows if since is None or day >= since)
-        if since is not None and all(day < since for _, day, _ in rows):
+        if not rows:  # Past the last page only pinned notices (already seen) remain.
+            if len(notices) < total:
+                raise ValueError(f"KISA {name} lists {total} notices but only {len(notices)} were found")
             break
-        if known_ids and all(identifier in known_ids and day < refresh for identifier, day, _ in rows):
-            # ponytail: deleted or retitled old notices are only noticed after the index is removed
-            notices.extend({key: notice[key] for key in ("nttId", "noticeDate", "title")}
-                           for notice in known if notice["nttId"] not in seen)
+        notices.extend({"nttId": identifier, "noticeDate": day, "title": title} for identifier, day, title in rows)
+        # A saved list that is short of the board's total is incomplete, so the walk goes on.
+        # ponytail: a gap hidden by as many deleted notices is only found after the index is removed
+        if known_ids and all(identifier in known_ids and day < refresh for identifier, day, _ in rows) and len(seen | known_ids) >= total:
             log(f"KISA {name}: new notices end at list page {page}; older ones come from the saved list", flush=True)
             break
         time.sleep(delay)
     else:
         raise ValueError(f"KISA {name} list exceeds {MAX_PAGES} pages")
     folder.mkdir(parents=True, exist_ok=True)
+    # Notices KISA removed from the board keep their saved body.
+    notices.extend({key: notice[key] for key in ("nttId", "noticeDate", "title")} for notice in known
+                   if notice["nttId"] not in seen)
     for count, notice in enumerate(notices, 1):
         cached = folder / f"{notice['nttId']}.html"
-        if notice["noticeDate"] < refresh and cached.is_file():
+        if cached.is_file() and (notice["noticeDate"] < refresh or notice["nttId"] not in seen):
             notice["bodyHtml"] = cached.read_text(encoding="utf-8")
             continue
-        notice["bodyHtml"] = body_html(get(f"{BASE}/kr/bbs/view.do?bbsId={board}&menuNo={menu}&nttId={notice['nttId']}"))
+        notice["bodyHtml"] = body_html(get(f"{BASE}/kr/bbs/view.do?bbsId={board}&menuNo={menu}&nttId={notice['nttId']}"), notice["nttId"])
         cached.write_text(notice["bodyHtml"], encoding="utf-8")
         if count % 100 == 0:
             log(f"KISA {name}: {count}/{len(notices)} notices", flush=True)
         time.sleep(delay)
     pending = index_file.with_name(".index.json.part")
-    pending.write_text(json.dumps({"since": since, "notices": [{key: notice[key] for key in ("nttId", "noticeDate", "title")}
-                                                                for notice in notices]}, ensure_ascii=False), encoding="utf-8")
+    pending.write_text(json.dumps({"notices": [{key: notice[key] for key in ("nttId", "noticeDate", "title")}
+                                               for notice in notices]}, ensure_ascii=False), encoding="utf-8")
     pending.replace(index_file)
-    return {"format": "koda-kisa-boho-v1", "board": board, "boardName": name, "since": since, "notices": notices}
+    return {"format": "koda-kisa-boho-v1", "board": board, "boardName": name, "notices": notices}
 
 
 def add_kisa(vuln_data: Path, cache: Path, *, get=fetch, delay=0.5, now=None, log=print) -> int:
@@ -141,7 +154,7 @@ def add_kisa(vuln_data: Path, cache: Path, *, get=fetch, delay=0.5, now=None, lo
     dataset, written = {"sources": [], "records": []}, []
     try:
         for board, (name, menu) in parser.KISA_BOARDS.items():
-            snapshot = crawl_board(board, cache, boards=parser.KISA_BOARDS, since=SINCE[board], get=get, delay=delay, today=now.date(), log=log)
+            snapshot = crawl_board(board, cache, boards=parser.KISA_BOARDS, get=get, delay=delay, today=now.date(), log=log)
             raw = json.dumps(snapshot, ensure_ascii=False, sort_keys=True).encode()
             source_file = f"intelligence-sources/{hashlib.sha256(raw).hexdigest()}.json"
             target = vuln_data / source_file
