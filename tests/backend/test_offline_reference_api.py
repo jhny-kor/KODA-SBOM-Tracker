@@ -245,3 +245,13 @@ def test_offline_metadata_invalid_or_missing_timestamps_do_not_become_policy_inp
         record["fetchedAt"] = invalid
         enriched, _, _ = enrich_reference_context([component], [], document, at=AT)
         assert "packageMetadata" not in enriched[0] and not enriched[0].get("properties")
+
+
+def test_kisa_fix_names_the_product_only_when_the_notice_leaves_it_ambiguous():
+    from koda_tracker.offline_reference_enrichment import _kisa_fix
+
+    row = {"cve": "", "product": "ColdFusion", "fixed": "Update 16"}
+    other = {"cve": "", "product": "Illustrator", "fixed": "27.3.1"}
+    assert _kisa_fix(row, {"products": [row, other]}) == "ColdFusion: Update 16"
+    assert _kisa_fix(row, {"products": [row]}) == "Update 16"
+    assert _kisa_fix({**row, "cve": CVE}, {"products": [row, other]}) == "Update 16"

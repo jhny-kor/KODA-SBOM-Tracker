@@ -32,6 +32,13 @@ def _exact_product(record, component):
     return bool(cpe and isinstance(cpe, str) and str(component.get("cpe") or "").lower() == cpe.lower())
 
 
+def _kisa_fix(row, notice):
+    """KISA's text verbatim; named by product when the row has no CVE and the notice covers several products."""
+    if row.get("cve") or not row.get("product") or len({item.get("product") for item in notice["products"]}) < 2:
+        return row["fixed"]
+    return f"{row['product']}: {row['fixed']}"
+
+
 def _licenses(component):
     result = set()
     for value in component.get("licenses", []):
@@ -147,7 +154,7 @@ def enrich_reference_context(components, findings, document, *, at=None):
             finding["kisa"] = bool(notices)
             if notices:
                 finding["kisaNotices"] = [{key: notice[key] for key in ("board", "boardName", "nttId", "title", "noticeDate", "url")} for notice in notices]
-                finding["kisaFixedIn"] = list(dict.fromkeys(row["fixed"] for notice in notices for row in notice.get("products", [])
+                finding["kisaFixedIn"] = list(dict.fromkeys(_kisa_fix(row, notice) for notice in notices for row in notice.get("products", [])
                                                             if row.get("fixed") and (not row.get("cve") or row["cve"] in ids)))
         identity = finding.get("bomRef") if finding.get("oracleHomeEvidence") else finding.get("component")
         component = component_map.get((str(identity or ""), str(finding.get("version") or ""))) or {}

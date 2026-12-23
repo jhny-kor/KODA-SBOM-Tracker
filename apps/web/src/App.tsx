@@ -1571,7 +1571,7 @@ function GuidePage() {
         <div><dt>CVSS (Common Vulnerability Scoring System)</dt><dd>취약점의 기술적 심각도를 0~10점으로 표현하는 표준입니다. 대응 순서는 KEV·EPSS와 실제 서비스 노출 및 업무 영향도 함께 보고 정합니다.</dd></div>
         <div><dt>EPSS (Exploit Prediction Scoring System)</dt><dd>공개 CVE의 실제 악용 활동이 점수 기준일로부터 30일 안에 관측될 확률을 추정합니다. 백분위는 다른 CVE와 비교한 순위입니다. 폐쇄망에서는 점수 기준일을 확인하세요. 미수집이면 활용할 점수가 없습니다.</dd></div>
         <div><dt>KEV (Known Exploited Vulnerabilities)</dt><dd>미국 사이버보안·인프라보안국(CISA)이 실제 악용을 확인한 취약점 목록입니다. 등재된 항목은 우선 검토하고, 미등재 항목은 다른 악용 근거와 환경 정보를 함께 확인합니다.</dd></div>
-        <div><dt>KISA (한국인터넷진흥원)</dt><dd>KISA 보호나라의 취약점 정보·보안공지에 실린 CVE입니다. KISA가 안내한 해결 버전은 다른 제안 버전이 있어도 별도 행에 원문 그대로 뒤에 (KISA)를 붙여 표시합니다. 호환성 확인과 정책 판정에는 사용하지 않습니다.</dd></div>
+        <div><dt>KISA (한국인터넷진흥원)</dt><dd>KISA 보호나라의 취약점 정보·보안공지에 실린 CVE입니다. KISA가 안내한 해결 버전은 다른 제안 버전이 있어도 별도 행에 원문 그대로 뒤에 (KISA)를 붙여 표시합니다. 공지가 어느 제품의 버전인지 CVE로 구분하지 않고 여러 제품을 함께 실었으면 제품 이름을 앞에 붙입니다. 호환성 확인과 정책 판정에는 사용하지 않습니다.</dd></div>
         <div><dt>VEX (Vulnerability Exploitability eXchange)</dt><dd>특정 제품·버전에 취약점이 영향을 주는지와 그 근거를 기록하는 방식입니다. Tracker에서 영향 없음·오탐을 적용하려면 근거와 별도 승인자가 필요합니다. 승인 결과는 다음 재분석부터 반영되며 원시 발견은 보존됩니다.</dd></div>
         <div><dt>SSVC (Stakeholder-Specific Vulnerability Categorization)</dt><dd>악용 상태, 서비스 노출, 악용 자동화 가능성, 업무·안전 영향을 바탕으로 조치 우선순위를 정하는 방법입니다. Tracker는 보류·정기 조치·일정 외 우선 조치·즉시 대응을 제시하며, 확인되지 않은 필수 입력이 있으면 미평가로 표시합니다.</dd></div>
         <div><dt>OVAL (Open Vulnerability and Assessment Language)</dt><dd>취약점과 패치 조건을 도구가 읽을 수 있게 표현하는 언어입니다. Tracker는 지원하는 Ubuntu OVAL 조건을 정확한 Ubuntu 릴리스와 패키지 버전에 대조합니다. 결과는 검토 참고이며, 정보가 부족하거나 조건을 지원하지 않으면 판정 불가로 표시합니다.</dd></div>

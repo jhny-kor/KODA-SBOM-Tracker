@@ -451,7 +451,7 @@ describe("KODA SBOM Tracker", () => {
     expect(within(detail).getByRole("columnheader", { name: "CWE" })).toBeInTheDocument();
     expect(within(detail).getByRole("columnheader", { name: "EPSS" })).toBeInTheDocument();
     const versions = within(detail).getByText("4.5.14").closest("td")!;
-    expect(Array.from(versions.children, (line) => line.textContent)).toEqual(["4.5.14", "5.0.0"]);
+    expect(Array.from(versions.children, (line) => line.textContent)).toEqual(["4.5.14", "5.0.0", "4.5.14 이상 (KISA)"]);
     expect(screen.getAllByText("결제 API").length).toBeGreaterThan(0);
   });
   it("opens the exact history comparison pair and clears it when navigating away", async () => {
