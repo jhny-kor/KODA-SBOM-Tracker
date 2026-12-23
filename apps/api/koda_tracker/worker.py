@@ -82,6 +82,12 @@ async def process_data_update_one() -> bool:
                 raise RuntimeError("데이터 갱신 작업의 종류가 없습니다")
             if action in {"apply", "rollback", "purge"}:
                 if db.scalar(select(Job.id).where(Job.kind.in_(["analyze", "process_run"]), Job.state == JobState.RUNNING).limit(1)):
+                    if payload.get("phase") == "applying":
+                        # A restart interrupted this job after it published the
+                        # release. Finish it once the waiting analyses are done.
+                        job.state = JobState.QUEUED
+                        db.commit()
+                        return False
                     raise RuntimeError("분석이 진행 중입니다. 완료 후 데이터 작업을 재시도하십시오")
                 write_access = engine.exclusive_access()
                 leases.enter_context(write_access)
@@ -207,6 +213,8 @@ def recover_data_update_jobs() -> int:
 
 
 async def process_one() -> bool:
+    from .data_updates import DataUpdateBusy
+
     with SessionLocal() as db:
         job = db.scalar(select(Job).where(Job.state == JobState.QUEUED, ~Job.kind.in_(DATA_UPDATE_KINDS)).order_by(Job.created_at).with_for_update(skip_locked=True))
         if not job:
@@ -232,6 +240,13 @@ async def process_one() -> bool:
             else:
                 job.state = JobState.COMPLETED
                 job.error = None
+        except DataUpdateBusy:
+            # The updater publishes a release before it commits, so the scheduler
+            # can queue a re-analysis while the release is still locked. Wait.
+            job.state = JobState.QUEUED
+            job.attempts -= 1
+            db.commit()
+            return False
         except Exception as exc:
             job.state = JobState.FAILED
             job.error = str(exc)[-2000:]

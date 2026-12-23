@@ -39,6 +39,10 @@ class DataUpdateError(ValueError):
     """A package or lifecycle operation failed validation."""
 
 
+class DataUpdateBusy(DataUpdateError):
+    """The updater holds the release; the caller may retry once it finishes."""
+
+
 @dataclass(frozen=True)
 class Package:
     kind: DataType
@@ -100,7 +104,7 @@ def release_read_lease(settings: Settings):
         fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
         yield
     except BlockingIOError as exc:
-        raise DataUpdateError("취약점 데이터 적용·삭제가 진행 중입니다. 완료 후 다시 점검하십시오") from exc
+        raise DataUpdateBusy("취약점 데이터 적용·삭제가 진행 중입니다. 완료 후 다시 점검하십시오") from exc
     finally:
         handle.close()
 

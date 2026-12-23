@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import fcntl
 import json
 import uuid
 from types import SimpleNamespace
@@ -14,10 +15,10 @@ from sqlalchemy import create_engine, delete, inspect, select, text
 from koda_tracker.config import get_settings
 from koda_tracker.db import SessionLocal, ensure_native_policy_columns
 from koda_tracker.main import app
-from koda_tracker.models import AnalysisRevision, Job, SbomRun
+from koda_tracker.models import AnalysisRevision, Job, JobState, SbomRun
 from koda_tracker.services import analyze_offline
 from koda_tracker.sbom import licenses_for, parse_sbom
-from koda_tracker.worker import process_one
+from koda_tracker.worker import process_data_update_one, process_one
 
 
 @pytest.fixture
@@ -226,3 +227,52 @@ def test_schedule_api_rbac_csrf_versions_and_manual_empty_cycle(admin):
     assert client.post('/api/v1/reanalysis-schedule/run-now', json={}).status_code == 403
     restored = client.put('/api/v1/reanalysis-schedule', json={**body, 'expectedVersion': changed.json()['version']}, headers=headers)
     assert restored.status_code == 200
+
+
+def test_analysis_waits_while_a_data_update_holds_the_release(admin, monkeypatch, tmp_path):
+    client, headers = admin
+    unique = uuid.uuid4().hex[:8]
+    service = client.post("/api/v1/services", json={"slug": f"busy-{unique}", "name": "Busy release"}, headers=headers).json()
+    environment_id = client.get("/api/v1/environments").json()[0]["id"]
+    bom = {"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"type": "library", "name": "demo", "version": "1.0", "purl": "pkg:pypi/demo@1.0"}]}
+    uploaded = client.post("/api/v1/sbom-runs", data={"serviceId": service["id"], "environmentId": environment_id, "releaseVersion": unique}, files={"sbom": ("busy.cdx.json", json.dumps(bom), "application/json")}, headers=headers).json()
+    with SessionLocal() as db:
+        db.get(Job, uploaded["jobId"]).created_at = datetime(1970, 1, 1, tzinfo=UTC)
+        db.commit()
+    monkeypatch.setattr(get_settings(), "grype_db_dir", tmp_path / "current" / "grype-db")
+    monkeypatch.setattr("koda_tracker.services._analyze_offline", lambda *_: SimpleNamespace(state=JobState.COMPLETED, policy_state="passed"))
+
+    def job_state():
+        with SessionLocal() as db:
+            job = db.get(Job, uploaded["jobId"])
+            return job.state, job.attempts, job.error
+
+    with (tmp_path / ".release.lock").open("a+b") as updater:
+        fcntl.flock(updater.fileno(), fcntl.LOCK_EX)
+        assert asyncio.run(process_one()) is False
+        assert job_state() == (JobState.QUEUED, 0, None)
+        with SessionLocal() as db:
+            assert db.get(SbomRun, uploaded["runId"]).analysis_state == JobState.QUEUED
+            assert db.scalar(select(AnalysisRevision).where(AnalysisRevision.run_id == uploaded["runId"])) is None
+    assert asyncio.run(process_one()) is True
+    assert job_state() == (JobState.COMPLETED, 1, None)
+
+
+@pytest.mark.parametrize("phase,expected", [("applying", JobState.QUEUED), ("validated", JobState.FAILED)])
+def test_only_an_interrupted_data_update_waits_for_running_analyses(admin, monkeypatch, tmp_path, phase, expected):
+    monkeypatch.setattr(get_settings(), "grype_db_dir", tmp_path / "current" / "grype-db")
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    with SessionLocal() as db:
+        analysis = Job(kind="analyze", state=JobState.RUNNING, created_at=epoch)
+        update = Job(kind="vulnerability_data_update", payload={"action": "apply", "kind": "unified", "phase": phase}, created_at=epoch)
+        db.add_all([analysis, update])
+        db.commit()
+        try:
+            assert asyncio.run(process_data_update_one()) is (expected == JobState.FAILED)
+            db.expire_all()
+            assert update.state == expected
+            assert (update.error or "").startswith("분석이 진행 중입니다" if expected == JobState.FAILED else "")
+        finally:
+            db.delete(analysis)
+            db.delete(update)
+            db.commit()
