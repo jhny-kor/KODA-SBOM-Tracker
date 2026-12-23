@@ -28,6 +28,10 @@ from archive_formats import FORMATS, create_archive, output_format
 
 HERE = Path(__file__).resolve().parent
 OPTIONAL = {'vulnrichment', 'csaf', 'vex', 'ubuntu-oval', 'cpe-dictionary', 'cpe-match', 'cwe', 'spdx', 'package-metadata', 'kisa'}
+# The Tracker's own scanner version. A database written by another Grype release
+# is rewritten by that scanner while staging and then fails its signed manifest.
+GRYPE_VERSION = os.environ.get('KODA_GRYPE_VERSION') or '0.115.0'
+COLLECTED = 'collected.json'
 
 
 def module(name, filename):
@@ -90,7 +94,7 @@ def build(source, output, signing_key, *, version, data_date, grype_date=None, r
             document = stages.parser.load_intelligence(root)
             kinds = set(document['datasets'])
             reference_dates = {kind: [{'sourceId': item['id'], 'dataDate': item.get('dataDate'), 'sha256': item.get('sha256')} for item in dataset['sources']] for kind, dataset in document['datasets'].items()}
-        required = set(required_kinds)
+        required = set(required_kinds) - {'epss'}  # always mandatory, checked above
         if required - kinds: raise ValueError('missing required reference kinds: ' + ', '.join(sorted(required - kinds)))
         created = dt.datetime.now(dt.timezone.utc).isoformat()
         metadata.update(DATASET_TYPE='unified', BUNDLE_VERSION=version, CREATED_AT=created,
@@ -125,6 +129,8 @@ def data_store(path):
 
 def acquire(args, destination):
     if not args.koda_repo: raise ValueError('--koda-repo is required for connected NVD/KEV collection')
+    found = json.loads(subprocess.check_output([args.grype_binary, 'version', '-o', 'json'], text=True)).get('version')
+    if found != GRYPE_VERSION: raise ValueError(f'Grype {GRYPE_VERSION} is required for this Tracker release, found {found}')
     cache = data_store(args.cache)
     # grype db update downloads only when a newer DB than the saved one is published.
     saved = cache / 'grype-db'
@@ -155,17 +161,41 @@ def acquire(args, destination):
         shutil.copytree(target / 'intelligence-sources', destination / 'vuln-data/intelligence-sources', dirs_exist_ok=True)
     try:
         module('kisa_collector', 'kisa_advisories.py').add_kisa(destination / 'vuln-data', cache / 'kisa')
-    except Exception as exc:  # optional source: the archive records kisa as missing
+    except Exception as exc:  # optional source unless required: the archive records kisa as missing
+        if 'kisa' in args.require_kind: raise ValueError('KISA advisories were not collected: ' + str(exc)) from exc
         print('KISA advisories skipped: ' + str(exc), flush=True)
+
+
+def collect_only(args, destination):
+    """Collect into a new folder without any signing key; sign it later with --source."""
+    destination = destination.expanduser().absolute()
+    if destination.exists() or destination.is_symlink(): raise ValueError('collection folder already exists: ' + str(destination))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.unified-collect-', dir=destination.parent) as temp:
+        source = Path(temp) / 'source'; source.mkdir()
+        acquire(args, source)
+        # Reject an unusable download now, not after the signing key is attached.
+        epss = next(path for path in (source / 'vuln-data').glob('epss.csv*'))
+        module('unified_sidecars', 'stage-intelligence.py').parser.normalize_source('epss', epss.read_bytes(), {'id': 'epss'})
+        index = source / 'vuln-data/intelligence.json'
+        kinds = {'epss'} | (set(json.loads(index.read_text())['datasets']) if index.is_file() else set())
+        missing = set(args.require_kind) - kinds
+        if missing: raise ValueError('missing required reference kinds: ' + ', '.join(sorted(missing)))
+        (source / COLLECTED).write_text(json.dumps({'dataDate': dt.datetime.now(dt.timezone.utc).date().isoformat(),
+                                                    'grypeDate': args.grype_date, 'kinds': sorted(kinds)}, indent=2) + '\n')
+        # Only a complete collection ever gets the final name.
+        source.rename(destination)
+    return destination
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--output', type=Path, help='signed archive to create (required unless --collect-only)')
+    parser.add_argument('--collect-only', type=Path, metavar='DIR', help='collect online into this new folder without a signing key; package and sign it later with --source DIR')
     parser.add_argument('--format', choices=FORMATS, dest='archive_format', help='archive format; inferred from --output extension when omitted')
-    parser.add_argument('--signing-key', type=Path, required=True, help='private RSA key, never included in the archive')
+    parser.add_argument('--signing-key', type=Path, help='private RSA key, never included in the archive (required unless --collect-only)')
     parser.add_argument('--source', type=Path, help='approved local directory containing grype-db/ and vuln-data/; without this, collect online')
-    parser.add_argument('--data-date', help='required when packaging approved local sources')
+    parser.add_argument('--data-date', help='required when packaging approved local sources; read from the folder when --collect-only created it')
     parser.add_argument('--grype-date', help='original Grype DB build date for local sources')
     parser.add_argument('--version', default=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
     parser.add_argument('--koda-repo', type=Path)
@@ -181,8 +211,17 @@ def main():
     if any(not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?', host) for host in args.allow_host):
         parser.error('--allow-host requires a hostname, not a URL or credentials')
     if args.profile == "full": args.require_kind = sorted(OPTIONAL | set(args.require_kind))
+    if args.collect_only:
+        if args.source or args.output or args.signing_key: parser.error('--collect-only cannot be combined with --source, --output or --signing-key')
+    elif not args.output or not args.signing_key: parser.error('--output and --signing-key are required')
     try:
+        if args.collect_only:
+            print('Collected without signing: ' + str(collect_only(args, args.collect_only)))
+            return
         if args.source:
+            if (args.source / COLLECTED).is_file():
+                collected = json.loads((args.source / COLLECTED).read_text())
+                args.data_date = args.data_date or collected.get('dataDate'); args.grype_date = args.grype_date or collected.get('grypeDate')
             if not args.data_date or not args.grype_date: parser.error('--source requires --data-date and --grype-date')
             if args.epss or args.intelligence_spec: parser.error('with --source place approved EPSS/references inside vuln-data/')
             output = build(args.source, args.output, args.signing_key, version=args.version, data_date=args.data_date, grype_date=args.grype_date, required_kinds=args.require_kind, archive_format=args.archive_format)

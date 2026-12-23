@@ -1,8 +1,10 @@
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
+import zipfile
 
 import pytest
 
@@ -102,15 +104,60 @@ def test_connected_entry_collects_core_data_without_runtime_http(monkeypatch, tm
             (vuln / 'kev.json').write_text('{"vulnerabilities":[],"dateReleased":"2026-10-19"}')
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(builder.subprocess, 'run', run)
-    monkeypatch.setattr(builder.subprocess, 'check_output', lambda *args, **kwargs: '{"valid":true,"built":"2026-10-10T00:00:00Z"}')
+    monkeypatch.setattr(builder.subprocess, 'check_output', lambda *args, **kwargs: json.dumps({'version': builder.GRYPE_VERSION, 'valid': True, 'built': '2026-10-10T00:00:00Z'}))
     monkeypatch.setattr(builder, 'module', lambda *args: SimpleNamespace(HOSTS={'epss.empiricalsecurity.com'}, fetch_url=lambda url, hosts: fixtures()['epss']))
-    args = SimpleNamespace(grype_binary='grype', grype_date=None, koda_repo=tmp_path, cache=cache, epss=None, intelligence_spec=None)
+    args = SimpleNamespace(grype_binary='grype', grype_date=None, koda_repo=tmp_path, cache=cache, epss=None, intelligence_spec=None, require_kind=[])
     builder.acquire(args, destination)
     assert args.grype_date == '2026-10-10'
     assert (destination / 'grype-db/6/vulnerability.db').is_file()
     assert (cache / 'grype-db/6/vulnerability.db').is_file()  # kept for the next run
     assert (destination / 'vuln-data/epss.csv.gz').read_bytes() == fixtures()['epss']
     assert len(commands) == 2 and commands[1][-1] == '--data-cache-only'
+    args.require_kind = ['kisa']  # a required KISA crawl may not be skipped silently
+    with pytest.raises(ValueError, match='KISA advisories were not collected'):
+        shutil.rmtree(cache); shutil.rmtree(destination); destination.mkdir()
+        builder.acquire(args, destination)
+    monkeypatch.setattr(builder.subprocess, 'check_output', lambda *args, **kwargs: '{"version":"0.109.1"}')
+    with pytest.raises(ValueError, match='Grype .* is required'):
+        builder.acquire(args, destination)
+
+
+def run_main(monkeypatch, *arguments):
+    monkeypatch.setattr(builder.sys, 'argv', ['collect-unified-data.py', *map(str, arguments)])
+    builder.main()
+
+
+def test_collection_without_key_is_signed_later_from_the_same_folder(tmp_path, monkeypatch):
+    source, key, public = approved(tmp_path, all_kinds=True)
+    def acquire(args, destination):
+        shutil.copytree(source, destination, dirs_exist_ok=True)
+        args.grype_date = '2026-10-10'
+    monkeypatch.setattr(builder, 'acquire', acquire)
+    collected = tmp_path / 'collected'
+    run_main(monkeypatch, '--collect-only', collected, '--require-kind', 'kisa')
+    assert not list(collected.rglob('*.sig')) and json.loads((collected / 'collected.json').read_text())['grypeDate'] == '2026-10-10'
+    output = tmp_path / 'one.zip'
+    run_main(monkeypatch, '--source', collected, '--output', output, '--signing-key', key, '--require-kind', 'kisa', '--require-kind', 'epss')
+    with zipfile.ZipFile(output) as archive:
+        assert 'GRYPE_DATASET_DATE=2026-10-10' in archive.read('metadata.env').decode()
+        assert 'collected.json' not in archive.namelist()
+        (tmp_path / 'm').write_bytes(archive.read('manifest.sha256')); (tmp_path / 's').write_bytes(archive.read('manifest.sha256.sig'))
+    subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(public), '-signature', str(tmp_path / 's'), str(tmp_path / 'm')], check=True, capture_output=True)
+
+
+def test_failed_or_incomplete_collection_leaves_no_folder_to_sign(tmp_path, monkeypatch):
+    source, key, _ = approved(tmp_path)
+    monkeypatch.setattr(builder, 'acquire', lambda args, destination: shutil.copytree(source, destination, dirs_exist_ok=True))
+    with pytest.raises(SystemExit):
+        run_main(monkeypatch, '--collect-only', tmp_path / 'collected', '--require-kind', 'kisa')
+    assert not (tmp_path / 'collected').exists() and not list(tmp_path.glob('.unified-collect-*'))
+    (source / 'vuln-data/epss.csv').write_text('<html>error page</html>')
+    with pytest.raises(SystemExit):
+        run_main(monkeypatch, '--collect-only', tmp_path / 'collected')
+    assert not (tmp_path / 'collected').exists()
+    for arguments in (['--collect-only', tmp_path / 'collected', '--signing-key', key], ['--output', tmp_path / 'x.zip']):
+        with pytest.raises(SystemExit):
+            run_main(monkeypatch, *arguments)
 
 
 def test_linux_compose_consumers_get_registered_key_and_updater_original_store():
