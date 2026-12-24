@@ -10,3 +10,9 @@ export function formatSeoulDateTime(value: string | Date | null | undefined) {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   }).format(date);
 }
+
+// Sources of the knowledge data.
+const sourceLabels: Record<string, string> = {cvelist: "CVE Program", nvd: "NVD", kev: "CISA KEV", epss: "FIRST EPSS", kisa: "KISA", ghsa: "GitHub Advisory", debian: "Debian", alpine: "Alpine", go: "Go", rustsec: "RustSec", cwe: "CWE", capec: "CAPEC"};
+export const sourceName = (id: string) => sourceLabels[id] || id;
+// Some sources give a date without a time, which must not be shown as a time of day.
+export const sourceDate = (value: string) => value.length === 10 ? value : formatSeoulDateTime(value);

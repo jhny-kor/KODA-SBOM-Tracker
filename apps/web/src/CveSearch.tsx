@@ -5,6 +5,7 @@ import { previewMode } from "./api";
 import { fetchCveCatalog, fetchCveDetail, EMPTY_CVE_QUERY, type CveCatalogDetail, type CveCatalogPage, type CveProduct } from "./cve-search-api";
 import { formatSeoulDateTime } from "./format";
 import { Icon } from "./icons";
+import { KnowledgeEvidence } from "./KnowledgeEvidence";
 import { TabList } from "./TabList";
 import { ScrollingText } from "./ScrollingText";
 import "./cve-search.css";
@@ -127,6 +128,7 @@ export default function CveSearchPanel({ onOpenRun }: { onOpenRun?: (runId: stri
         {detail.observations.truncated && <p className="cve-review">전체 근거 중 최대 200건, 최신 회차 1,000개 범위를 표시합니다.</p>}
         <details className="cve-original"><summary>적용 조건·발행기관 원문 데이터 보기</summary><pre>{JSON.stringify({ affected: detail.affected, configurations: detail.configurations, weaknesses: detail.weaknesses }, null, 2)}</pre></details>
         {!!detail.references.length && <details><summary>참고 링크 ({detail.references.length})</summary><ul>{detail.references.map(url => <li key={url}><a href={url} target="_blank" rel="noopener noreferrer"><ScrollingText focusable={false}>{url}</ScrollingText></a></li>)}</ul></details>}
+        {!previewMode && <KnowledgeEvidence key={detail.id} id="cve-knowledge-evidence" name={detail.id} detectionDate={detail.dataAsOf} path={`/api/v1/vulnerability-evidence/${encodeURIComponent(detail.id)}`} />}
       </>}
     </section>}
   </section>;

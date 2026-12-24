@@ -2,9 +2,10 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import CveSearchPanel from "./CveSearch";
+import { request } from "./api";
 import { fetchCveCatalog, fetchCveDetail, type CveCatalogDetail, type CveCatalogPage } from "./cve-search-api";
 
-vi.mock("./api", () => ({ previewMode: false }));
+vi.mock("./api", () => ({ previewMode: false, request: vi.fn(async () => ({ state: "empty" })) }));
 vi.mock("./cve-search-api", async original => ({ ...await original<typeof import("./cve-search-api")>(), fetchCveCatalog: vi.fn(), fetchCveDetail: vi.fn() }));
 const product = { source: "cna" as const, sourceIdentifier: "issuer@example.test", vendor: "vendor", product: "example-json", condition: "발행기관 공지", ranges: [{ label: "1.0.0 이상 · 1.4.2 미만", status: "affected", versionType: "semver" }] };
 const row = { id: "CVE-2026-10001", description: "Example description", status: "Analyzed", cvss: 8.1, products: [product], published: "2026-10-25", lastModified: "2026-10-29", versionMatch: "unknown" as const };
@@ -18,6 +19,8 @@ it("searches software and version, switches source, and opens stored SBOM eviden
   const onOpenRun = vi.fn(); render(<CveSearchPanel onOpenRun={onOpenRun}/>);
   await screen.findByText("Example description");
   expect(screen.getByText("제공 출처: issuer@example.test")).toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "CVE-2026-10001 출처별 근거" })).toHaveTextContent("지식 자료 없음");
+  expect(request).toHaveBeenCalledWith("/api/v1/vulnerability-evidence/CVE-2026-10001", expect.anything());
   expect(screen.getByText("1.4.0")).toBeInTheDocument();
   expect(screen.getByText("2026.10.1")).toBeInTheDocument();
   expect(screen.getByText("버전·환경 조건 확인 필요")).toBeInTheDocument();

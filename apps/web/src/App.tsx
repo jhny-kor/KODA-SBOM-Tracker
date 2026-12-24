@@ -37,6 +37,7 @@ import LibrariesPage from "./Libraries";
 import CveSearchPanel from "./CveSearch";
 import KisaAdvisoriesPanel from "./KisaAdvisories";
 import { KnowledgeDataPanel } from "./KnowledgeData";
+import { KnowledgeEvidence } from "./KnowledgeEvidence";
 import EnvironmentAdministrators from "./EnvironmentAdministrators";
 import RunMetadataEditor from "./RunMetadataEditor";
 import ExternalReadTokens from "./ExternalReadTokens";
@@ -821,6 +822,8 @@ function RunDetail({ run, onClose, onChanged, username, onOpenLibrary,
   const [findingQuery, setFindingQuery] = useState("");
   const [compatibilitySelection, setCompatibilitySelection] = useState<CompatibilitySelection>();
   const compatibilityId = useId();
+  const [evidenceSelection, setEvidenceSelection] = useState<{ analysisId: string; findingIndex: number }>();
+  const evidenceId = useId();
   const [findingSearchPage, setFindingSearchPage] = useState(1);
   const [findingSearch, setFindingSearch] = useState<{
     key: string; result?: { items: Record<string, unknown>[]; total: number }; error?: string;
@@ -1009,12 +1012,16 @@ function RunDetail({ run, onClose, onChanged, username, onOpenLibrary,
           const selectedVersion = canCheckCompatibility && compatibilitySelection?.analysisId === latestAnalysisId
             && compatibilitySelection.findingIndex === findingIndex && versions.includes(compatibilitySelection.version)
             ? compatibilitySelection.version : undefined;
+          const canShowEvidence = !previewMode && findingIndex !== undefined && finding.sourceKind !== "private_vulnerability";
+          const showsEvidence = canShowEvidence && evidenceSelection?.analysisId === latestAnalysisId && evidenceSelection.findingIndex === findingIndex;
           const vex = finding.vex && typeof finding.vex === "object" ? finding.vex as Record<string, unknown> : undefined;
           return <Fragment key={findingIndex ?? `${identifier}-${index}`}>
             <tr>
               <td className="mono">{identifier}{finding.sourceKind === "private_vulnerability" && <small className="workflow-id">
                 <ScrollingText>{["사내 취약점", finding.title, finding.description].filter(Boolean).join(" · ")}</ScrollingText>
-              </small>}</td>
+              </small>}{canShowEvidence && <button type="button" className="secondary compact compatibility-compact-button" aria-label={`${identifier} 출처별 근거`}
+                aria-expanded={showsEvidence} aria-controls={showsEvidence ? evidenceId : undefined}
+                onClick={() => setEvidenceSelection(showsEvidence ? undefined : { analysisId: latestAnalysisId, findingIndex })}>출처별 근거</button>}</td>
               <td><span className={`severity-pill ${severityClass(severity)}`}>{severityLabel(severity)}</span></td>
               <td className="mono"><ScrollingText>{String(finding.componentName || finding.component || "-")}</ScrollingText><OracleHomeEvidence value={finding.oracleHomeEvidence} /></td>
               <td>{cvssScore(finding)}</td><td>{finding.kev ? "KEV" : "-"}</td><td>{finding.kisa ? "KISA" : "-"}</td>
@@ -1033,6 +1040,11 @@ function RunDetail({ run, onClose, onChanged, username, onOpenLibrary,
               </div>)}</> : "-"}</td>
               <td>{vex ? <span title={String(vex.detail || "")}>{vex.suppressed ? "승인된 영향 없음·오탐 (원시 발견 보존)" : `승인된 ${String(vex.state || "검토")}`}</span> : "미검토"}</td>
             </tr>
+            {showsEvidence && <tr><td colSpan={10}>
+              <KnowledgeEvidence id={evidenceId} name={identifier} detectionDate={preferredCveDate(latestAnalysis?.cveDataAsOf, latestAnalysis?.dataAsOf)}
+                description={typeof finding.nvdDescription === "string" ? finding.nvdDescription : undefined}
+                path={`/api/v1/sbom-runs/${encodeURIComponent(current.id)}/findings/${findingIndex}/evidence?${new URLSearchParams({ analysisId: latestAnalysisId })}`} />
+            </td></tr>}
             {selectedVersion && compatibilitySelection && <tr><td colSpan={10}>
               <FindingCompatibility key={selectedVersion} id={compatibilityId} runId={current.id} selection={compatibilitySelection} />
             </td></tr>}

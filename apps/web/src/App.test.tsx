@@ -448,6 +448,7 @@ describe("KODA SBOM Tracker", () => {
     expect(await screen.findByText("높음")).toHaveClass("severity-pill", "high");
     expect(screen.getByRole("cell", { name: "9.8" })).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "KEV" })).toBeInTheDocument();
+    expect(within(detail).queryByRole("button", { name: /출처별 근거/ })).not.toBeInTheDocument(); // no server to ask
     expect(within(detail).getByRole("columnheader", { name: "CWE" })).toBeInTheDocument();
     expect(within(detail).getByRole("columnheader", { name: "EPSS" })).toBeInTheDocument();
     const versions = within(detail).getByText("4.5.14").closest("td")!;

@@ -119,6 +119,7 @@ from .offline_intelligence_api import router as offline_intelligence_router
 from .quality_api import router as quality_router
 from .ci_gate import router as ci_gate_router
 from .environment_admin_api import router as environment_admin_router
+from .knowledge_evidence import router as knowledge_evidence_router
 from .library_api import backfill_library_coordinates
 from .library_api import router as library_router
 from .cve_catalog_api import router as cve_catalog_router
@@ -489,6 +490,7 @@ app.include_router(ci_gate_router)
 app.include_router(environment_admin_router)
 app.include_router(library_router)
 app.include_router(cve_catalog_router)
+app.include_router(knowledge_evidence_router)
 app.include_router(external_router)
 app.include_router(java_impact_router)
 app.include_router(upgrade_batches_router)

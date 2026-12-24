@@ -30,6 +30,7 @@ from .archive_formats import archive_kind
 from .config import Settings
 from .data_updates import (DataUpdateError, Limits, _expanded_size, _extract, _file_identity, _publish_permissions,
                            _replace_json, _root, _sha256)
+from .knowledge_query import Build
 
 KEYS = Path(__file__).with_name("knowledge_keys")  # changes only with a Tracker update
 KEY_ID = r"[a-z0-9][a-z0-9-]{0,31}"
@@ -332,6 +333,15 @@ def _verified(folder: Path, _identities) -> tuple[dict[str, str], str]:
     return metadata, ""
 
 
+def _checked(folder: Path) -> dict[str, str]:
+    """The signed metadata of a release whose files are the signed ones."""
+    watched = [*(folder / name for name in sorted(FILES)), *(path for path in sorted(KEYS.iterdir()) if path.is_file())]
+    with _hashing:  # requests that arrive while 5 GB is being hashed wait for that one result
+        metadata, problem = _verified(folder, tuple(_file_identity(path) for path in watched))
+    _need(not problem, problem)
+    return metadata
+
+
 def approved(settings: Settings) -> tuple[Path, dict[str, str]] | None:
     """The active release and its signed metadata, or None without one.  Every reader must come through here.
 
@@ -340,11 +350,25 @@ def approved(settings: Settings) -> tuple[Path, dict[str, str]] | None:
     if current is None:
         return None
     folder = _release(settings, current["name"])
-    watched = [*(folder / name for name in sorted(FILES)), *(path for path in sorted(KEYS.iterdir()) if path.is_file())]
-    with _hashing:  # requests that arrive while 5 GB is being hashed wait for that one result
-        metadata, problem = _verified(folder, tuple(_file_identity(path) for path in watched))
-    _need(not problem, problem)
-    return folder, metadata
+    return folder, _checked(folder)
+
+
+def open_build(settings: Settings) -> Build | None:
+    """The active release, opened for reading, or None without one.  The caller closes it."""
+    active = approved(settings)
+    if active is None:
+        return None
+    folder, _ = active
+    before = _file_identity(folder / "knowledge.db")
+    build = Build(folder, hashed=True)
+    try:
+        # SQLite opens by path.  The file it opened is the checked one only if the path still leads to that same file.
+        _checked(folder)
+        _need(_file_identity(folder / "knowledge.db") == before, "읽는 사이에 지식 자료 파일이 바뀌었습니다")
+    except BaseException:
+        build.close()
+        raise
+    return build
 
 
 def status(settings: Settings) -> dict:

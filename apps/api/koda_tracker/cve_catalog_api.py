@@ -36,7 +36,7 @@ def _http_url(value):
         return None
     try:
         parsed = urlsplit(value)
-        return value if parsed.scheme in {"https", "http"} and parsed.hostname and not parsed.username and not parsed.password else None
+        return value if parsed.scheme in {"https", "http"} and parsed.hostname and "@" not in parsed.netloc else None
     except ValueError:
         return None
 

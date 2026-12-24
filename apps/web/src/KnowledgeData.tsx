@@ -1,16 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { applyVulnerabilityDataJob, fetchKnowledgeStatus, previewMode, rollbackKnowledge, uploadVulnerabilityData } from "./api";
 import type { KnowledgeStatus } from "./api";
-import { formatSeoulDateTime } from "./format";
+import { formatSeoulDateTime, sourceDate, sourceName } from "./format";
 import { ResizableTable } from "./ResizableTable";
 import type { KnowledgeRelease, VulnerabilityDataJob } from "./types";
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "요청 처리에 실패했습니다.";
 const stateLabels = {active: "사용 중", empty: "지식 자료 없음", unavailable: "지식 자료를 사용할 수 없음"};
-const sourceLabels: Record<string, string> = {cvelist: "CVE Program", nvd: "NVD", kev: "CISA KEV", epss: "FIRST EPSS", kisa: "KISA", ghsa: "GitHub Advisory", debian: "Debian", alpine: "Alpine", go: "Go", rustsec: "RustSec", cwe: "CWE", capec: "CAPEC"};
-const sourceName = (id: string) => sourceLabels[id] || id;
-// Some sources give a date without a time, which must not be shown as a time of day.
-const sourceDate = (value: string) => value.length === 10 ? value : formatSeoulDateTime(value);
 
 function Accepted({release}: {release: KnowledgeRelease}) {
   if (!release.overrides?.length) return null;
