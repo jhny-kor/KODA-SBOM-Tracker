@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from contextlib import closing
 from datetime import timedelta
@@ -32,13 +33,13 @@ STATEMENTS = {"product_status": "status", "fixed_in": "fixed", "informational": 
 SYFT = ("syft", "koda-sbom")  # koda-sbom is built on Syft and writes its PURLs the same way
 
 
-def _printable(value):
+def printable(value):
     """Source text as the command shows it: a character that cannot be printed, such as a text direction mark, becomes visible."""
     if isinstance(value, str):
         return kq.safe(value)
     if isinstance(value, dict):
-        return {key: _printable(item) for key, item in value.items()}
-    return [_printable(item) for item in value] if isinstance(value, list) else value
+        return {key: printable(item) for key, item in value.items()}
+    return [printable(item) for item in value] if isinstance(value, list) else value
 
 
 def _link(url: str) -> str | None:
@@ -52,22 +53,27 @@ def _origin(claim: dict) -> dict:
     return {"record": claim["record_id"], "place": " ".join(claim["locator"]), "rule": None if rule == "verbatim" else rule}
 
 
-def _statement(build: kq.Build, claim: dict, target, same_name: set) -> dict:
+def _whose(build: kq.Build, claim: dict, own: str) -> str:
+    """Which vulnerability a statement is about, where that is not plain from what was looked up.  A notice can cover many."""
+    return kq.owner(build, claim, own) if own.startswith("adv:") else kq.unassigned(build, claim)
+
+
+def _statement(build: kq.Build, claim: dict, target, same_name: set, own: str) -> dict:
     kind, kisa = STATEMENTS[claim["predicate"]], claim["asserter"] == "kisa"
     text = {"status": kq.range_text, "informational": lambda value: value["type"], "fixed": lambda _: kq.fixed_text(claim)}[kind](claim["value"])
     full = kq.range_text(claim["value"], None) if kind == "status" else text
     return {**_origin(claim), "kind": kind, "text": text, "full": full if full != text else None,
             "product": None if kisa and kind == "fixed" else kq.product_label(claim),  # the KISA text names it already
-            "mark": (("" if kind == "fixed" else kq.mark(claim)) + kq.unassigned(build, claim)).strip(),
+            "mark": (("" if kind == "fixed" else kq.mark(claim)) + _whose(build, claim, own)).strip(" ,"),
             "gone": claim["state"] in kq.GONE, "own": bool(target) and claim["object"] == target.product, "sameName": claim["n"] in same_name}
 
 
-def _statements(build: kq.Build, claims: list[dict], target, same_name: set) -> list[dict]:
+def _statements(build: kq.Build, claims: list[dict], target, same_name: set, own: str) -> list[dict]:
     """The product statements by who made them, those about this component first and withdrawn ones last."""
     groups: dict = {}
     for claim in claims:
         if claim["predicate"] in STATEMENTS and claim["via"] != "mentions":
-            groups.setdefault((claim["asserter"], claim["record_id"].partition(":")[0]), []).append(_statement(build, claim, target, same_name))
+            groups.setdefault((claim["asserter"], claim["record_id"].partition(":")[0]), []).append(_statement(build, claim, target, same_name, own))
     return [{"who": kq.who(asserter), "source": source, "kisa": asserter == "kisa",
              "rows": sorted(rows, key=lambda row: (row["gone"], not row["own"], not row["sameName"]))} for (asserter, source), rows in groups.items()]
 
@@ -81,13 +87,19 @@ def _severity(claims: list[dict]) -> str | None:
     return None
 
 
+def notice_rows(found: dict) -> list[dict]:
+    """KISA notices, newest first."""
+    return [{"id": number, "posted": notice["posted"], "title": notice["title"], "url": notice["url"], "href": _link(notice["url"]),
+             "notes": kq.notice_notes(notice)} for number, notice in kq.newest(found)]
+
+
 def _notices(claims: list[dict]) -> list[dict]:
-    """The KISA notices, newest first, each with the versions that it does not assign to any one CVE."""
+    """The KISA notices, each with the versions that it does not assign to any one CVE."""
     rows = []
-    for number, notice in kq.newest(kq.notices(claims)):
-        loose = [claim for claim in claims if claim["via"] == "mentions" and claim["subject"] == f"adv:{number}" and claim["predicate"] in STATEMENTS]
-        rows.append({"id": number, "posted": notice["posted"], "title": notice["title"], "url": notice["url"], "href": _link(notice["url"]),
-                     "notes": kq.notice_notes(notice | {"affected": 0, "fixed": 0}),  # the command only counts them, here they are listed
+    # The command only counts those versions, here they are listed.
+    for row in notice_rows({number: notice | {"affected": 0, "fixed": 0} for number, notice in kq.notices(claims).items()}):
+        loose = [claim for claim in claims if claim["via"] == "mentions" and claim["subject"] == f"adv:{row['id']}" and claim["predicate"] in STATEMENTS]
+        rows.append({**row,
                      "versions": list(dict.fromkeys(f"해결 버전 {kq.fixed_text(claim)}" if claim["predicate"] == "fixed_in" else
                                                     f"{kq.product_label(claim)}: {kq.range_text(claim['value'])} (KISA){kq.mark(claim)}" for claim in loose))})
     return rows
@@ -107,42 +119,65 @@ def _links(claims: list[dict]) -> list[dict]:
     return [{**row, "said": list(dict.fromkeys(row["said"]))} for row in rows.values()]
 
 
-def _verdict(build: kq.Build, ident: str, claims: list[dict], issues: list[dict], target) -> dict:
-    judged = kq.judge(build, ident, claims, issues, target, evaluate=bool(target.version) and build.same_comparator)
+def target_notes(build: kq.Build, target) -> list[str]:
+    """What the reader must know about how the component was looked up, whatever the vulnerability."""
     notes = [target.note] if target.note else []
     if not target.version:
         notes.append("버전이 없어 판정하지 않고 원문 범위만 표시")
     elif not build.same_comparator:
         notes.append("비교기가 빌드와 달라 판정하지 않고 원문 범위만 표시")
+    return notes
+
+
+def verdict(build: kq.Build, judged: dict) -> dict:
+    """What ``kq.judge`` found about one component, in words."""
+    notes = []
     if judged["only_if"]:
         notes.append("구성요소가 그 저장소의 것인지는 확인하지 못함")
     notes += [kq.condition_text(unit) for unit in judged["units"] if unit["conditional"]]
     notes += [f"권고 {advisory}가 취약점 {count}개를 함께 다룸" for advisory, count in judged["shared"].items() if count > 1]
     named = sorted(judged["same_name"], key=kq.rank)
-    return {"result": judged["result"], "headline": kq.headline(judged), "product": target.product.removeprefix("purl:"), "version": target.version,
-            "unused": len(judged["unused"]), "unusedBy": list(dict.fromkeys(kq.who(asserter) for asserter, _ in judged["unused"])), "notes": notes,
+    return {"result": judged["result"], "headline": kq.headline(judged), "unused": len(judged["unused"]), "unusedBy": list(dict.fromkeys(kq.who(asserter) for asserter, _ in judged["unused"])), "notes": notes,
             "sameName": [list(dict.fromkeys(kq.same_name_text(build, claim) for claim in named if (claim["asserter"] == "kisa") == kisa)) for kisa in (True, False)],
-            "fixed": list(dict.fromkeys(kq.fixed_text(claim) for claim in judged["fixed"])), "same_name": {claim["n"] for claim in named}}
+            "fixed": list(dict.fromkeys(kq.fixed_text(claim) for claim in judged["fixed"]))}
+
+
+def _judged(build: kq.Build, ident: str, claims: list[dict], issues: list[dict], target) -> tuple[dict, set]:
+    judged = kq.judge(build, ident, claims, issues, target, evaluate=bool(target.version) and build.same_comparator)
+    found = verdict(build, judged)
+    return (found | {"product": target.product.removeprefix("purl:"), "version": target.version, "notes": target_notes(build, target) + found["notes"]},
+            {claim["n"] for claim in judged["same_name"]})
 
 
 def _build_info(build: kq.Build) -> dict:
-    return {"id": build.manifest["build_id"], "builtAt": build.manifest["built_at"], "ageDays": build.age.days, "old": build.old,
+    return {"id": build.manifest["build_id"], "builtAt": build.manifest["built_at"], "ageDays": build.age.days, "old": build.old, "stale": build.stale,
             "clockBehind": build.age < timedelta(0)}
+
+
+def read_build(settings: Settings, answer) -> dict:
+    """``answer(build)`` for the active release, or the state that says why there is no answer."""
+    try:
+        build = open_build(settings)
+        if build is None:
+            return {"state": "empty"}
+        with closing(build):
+            return {"build": _build_info(build), **answer(build)}
+    except (OSError, ValueError, sqlite3.Error, kq.Refused):  # an administrator sees the reason on the data screen
+        logger.exception("Knowledge data cannot be read")
+        return {"state": "unavailable"}
 
 
 def evidence(settings: Settings, identifiers: list[str], target=None) -> dict:
     """The evidence for the first of these IDs that the knowledge has.  ``target``: the component to judge, if there is one.
 
     The answer tells which ID was asked for and which one it is about, and the screen says so when they differ."""
-    try:
-        build = open_build(settings)
-        if build is None:
-            return {"state": "empty"}
-        with closing(build):
-            return _printable(_evidence(build, identifiers, target))
-    except (OSError, ValueError, sqlite3.Error, kq.Refused):  # an administrator sees the reason on the data screen
-        logger.exception("Knowledge data cannot be read")
-        return {"state": "unavailable"}
+    return read_build(settings, lambda build: printable(_evidence(build, identifiers, target)))
+
+
+def _covered(claims, own: str) -> list[str]:
+    """The CVEs of the advisory that was looked up.  A notice without any stands for vulnerabilities without a number."""
+    return list(dict.fromkeys(claim["object"].partition(":")[2] for claim in claims
+                              if claim["subject"] == own and own.startswith("adv:") and not claim["object"].startswith("vuln:KISA-")))
 
 
 def _evidence(build: kq.Build, identifiers: list[str], target) -> dict:
@@ -151,7 +186,7 @@ def _evidence(build: kq.Build, identifiers: list[str], target) -> dict:
         if (found := kq.by_id(build, kq.standard_id(identifier)))["found"]:
             break
     asked = kq.standard_id(identifiers[0])
-    result = {"state": "found" if found["found"] else "missing", "asked": asked, "id": found["id"] if found["found"] else asked, "build": _build_info(build)}
+    result = {"state": "found" if found["found"] else "missing", "asked": asked, "id": found["id"] if found["found"] else asked}
     if not found["found"]:
         return result
     ident, issues = found["id"], found["issues"]
@@ -159,8 +194,8 @@ def _evidence(build: kq.Build, identifiers: list[str], target) -> dict:
     by: dict[str, list] = {}
     for claim in claims:
         by.setdefault(claim["predicate"], []).append(claim)
-    verdict = _verdict(build, ident, claims, issues, target) if target else None
-    same_name = verdict.pop("same_name") if verdict else set()
+    own = found["entity"]
+    judged, same_name = _judged(build, ident, claims, issues, target) if target else (None, set())
     fixes = [claim for claim in by.get("fixed_in", ()) if claim["via"] != "mentions"]
     known = {source["id"]: source for source in build.manifest["sources"]}
     used = {claim["record_id"].partition(":")[0] for claim in claims}
@@ -170,22 +205,25 @@ def _evidence(build: kq.Build, identifiers: list[str], target) -> dict:
     strange = [claim for claim in claims if claim["predicate"] not in kq.KNOWN]
     return {
         **result,
-        "title": found["label"],
+        "title": found["label"] or next((claim["value"]["title"] for claim in by.get("hasNotice", ()) if claim["subject"] == own), None),
         "otherIds": [other for other in found["ids"] if other != ident],
-        "quarantined": any(issue["kind"] == "quarantined" and issue["subject"] == found["entity"] for issue in issues),
+        "quarantined": any(issue["kind"] == "quarantined" and issue["subject"] == own for issue in issues),
         "withdrawn": [kq.withdrawn_text(claim) for claim in by.get("withdrawn", ())],
         "replacedBy": [f"{claim['object'].partition(':')[2]} ({kq.who(claim['asserter'])})" for claim in by.get("replacedBy", ())],
         "tags": [f"{claim['value']['tag']} ({kq.who(claim['asserter'])})" for claim in by.get("hasTag", ())],
-        "verdict": verdict,
+        "kind": found["entity_kind"],
+        "covers": {how: _covered(by.get(how, ()), own) for how in ("describes", "mentions")},
+        "attackPatterns": list(dict.fromkeys(claim["object"].partition(":")[2] for claim in by.get("hasAttackPattern", ()))),
+        "verdict": judged,
         "otherFixed": sum(claim["asserter"] != "kisa" and claim["state"] == "active" and not (target and claim["object"] == target.product) for claim in fixes),
-        "kisaFixed": list(dict.fromkeys(kq.fixed_text(claim) + kq.owner(build, claim, found["entity"]) for claim in fixes if claim["asserter"] == "kisa")),
+        "kisaFixed": list(dict.fromkeys(kq.fixed_text(claim) + kq.owner(build, claim, own) for claim in fixes if claim["asserter"] == "kisa")),
         "notices": _notices(claims),
         "severity": _severity(by.get("hasAssessment", [])),
         "assessments": [{**_origin(claim), "kind": claim["value"]["kind"], "text": kq.assessment_text(claim)} for claim in by.get("hasAssessment", ())],
         "weaknesses": [f"{number} ({', '.join(dict.fromkeys(names))})" for number, names in weaknesses.items()],
-        "statements": _statements(build, claims, target, same_name),
+        "statements": _statements(build, claims, target, same_name, own),
         "links": _links(by.get("hasReference", [])),
-        "issues": [*kq.issue_lines(issues, found["entity"].partition(":")[2]), *([kq.strange_text(strange)] if strange else [])],
+        "issues": [*kq.issue_lines(issues, own.partition(":")[2]), *([kq.strange_text(strange)] if strange else [])],
         "sources": [{"id": row["id"], "publisher": row["publisher"], "license": row["license"], "dataDate": known[row["id"]]["data_date"], "stale": row["id"] in build.stale}
                     for row in build.run("SELECT id, publisher, license FROM source ORDER BY id") if row["id"] in used and row["id"] in known],
     }
@@ -221,17 +259,20 @@ def _component(db, run_id: str, finding: dict):
     return versions.component(purl, syft=not distribution or _made_by_syft(db, run_id))
 
 
-def _answer(content: dict) -> JSONResponse:
+def no_store(content: dict) -> JSONResponse:
     return JSONResponse(content, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/vulnerability-evidence/{identifier}")
-def vulnerability_evidence(identifier: str, db=Depends(get_db), _=Depends(_reader)):
-    identifier = identifier.upper()
-    if not kq.ID_FORMS.fullmatch(identifier) or not identifier.startswith("CVE-"):
-        raise HTTPException(422, "올바른 CVE 번호를 입력하세요")
+def vulnerability_evidence(identifier: str, purl: str | None = Query(None, max_length=1024), db=Depends(get_db), _=Depends(_reader)):
+    """By any number the knowledge has: a CVE, an advisory, a KISA notice.  ``purl``: the component to judge, as the search was asked for it."""
+    if not re.fullmatch(r"[A-Za-z]+(-[A-Za-z0-9]+)+", identifier) or len(identifier) > 64:
+        raise HTTPException(422, "올바른 취약점이나 공지 번호를 입력하세요")
+    target = versions.component(purl) if purl else None
+    if purl and not target:
+        raise HTTPException(422, "PURL 문법에 맞지 않습니다")
     db.rollback()  # gives the connection back: hashing a new release can take long, and every waiting request would hold one
-    return _answer(evidence(get_settings(), [identifier]))
+    return no_store(evidence(get_settings(), [identifier], target))
 
 
 @router.get("/sbom-runs/{run_id}/findings/{finding_index}/evidence")
@@ -251,4 +292,4 @@ def finding_evidence(run_id: str, finding_index: int, analysis_id: str = Query(a
     # Another CVE among the aliases is another vulnerability, not another name of this one.
     identifiers = [finding["canonicalId"], *(value for value in (aliases if isinstance(aliases, list) else [])
                                              if isinstance(value, str) and not value.upper().startswith("CVE-"))]
-    return _answer({**evidence(get_settings(), identifiers, target), "component": bool(target)})
+    return no_store({**evidence(get_settings(), identifiers, target), "component": bool(target)})

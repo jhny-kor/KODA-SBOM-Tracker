@@ -16,3 +16,8 @@ const sourceLabels: Record<string, string> = {cvelist: "CVE Program", nvd: "NVD"
 export const sourceName = (id: string) => sourceLabels[id] || id;
 // Some sources give a date without a time, which must not be shown as a time of day.
 export const sourceDate = (value: string) => value.length === 10 ? value : formatSeoulDateTime(value);
+/** What the reader must know about the age of the knowledge data. */
+export const buildWarnings = (build: { clockBehind: boolean; old: boolean; ageDays: number }) => [
+  build.clockBehind && "시계 이상: 이 서버의 시각이 지식 자료를 만든 시각보다 이릅니다.",
+  build.old && `자료 오래됨: 지식 자료를 만든 지 ${build.ageDays}일이 지나 "영향 없음" 판정을 숨깁니다.`,
+].filter((line): line is string => Boolean(line));

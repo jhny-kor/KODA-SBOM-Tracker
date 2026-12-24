@@ -22,8 +22,8 @@ from koda_tracker.models import Role, User
 SMALL = json.loads((Path(__file__).parent / "fixtures/knowledge-build.json").read_text())
 # Edited in koda-vuln-data and copied here, so that the lookup command and this screen give the same answer.
 SHARED = {
-    "knowledge_query.py": "f3c8539decca2e9fdbafd751c5fd15d2a5da979a8ac37091003cc040f57b6b86",
-    "knowledge_versions.py": "a55ede962e4cabfafacdf4060f4ec0b38822d289faadc49c98c7293b29fce7e1",
+    "knowledge_query.py": "861043993f9e67077f7809b7cb88a4ebb7686a6697d3712ef0c8c06eb2709237",
+    "knowledge_versions.py": "df263b746f18a3a9580e4d25069931933d60f260fbaecd515bccadcd69f5d16d",
     "schema/version-vectors.json": "7d59ea037b297ba9d7620379b80847f9ffbeeaf18e8dd91fc831f0392cac20d8",
 }
 LOG4J = "pkg:maven/org.apache.logging.log4j/log4j-core"
@@ -44,7 +44,8 @@ def small_build(age=timedelta(0), script=""):
             schema = db.execute("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name").fetchall()
             manifest["schema_hash"] = hashlib.sha256(json.dumps(schema, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
             db.execute("UPDATE meta SET value = ? WHERE key = 'schema_hash'", (manifest["schema_hash"],))
-            manifest["counts"]["tables"]["claim"] = db.execute("SELECT count(*) FROM claim").fetchone()[0]
+            tables = manifest["counts"]["tables"]
+            tables |= {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("claim", "entity", "identifier")}
         db.close()
         (folder / "build-manifest.json").write_text(json.dumps(manifest))
         fields = dict(line.split("=", 1) for line in (folder / "metadata.env").read_text().splitlines())
@@ -262,8 +263,8 @@ def test_who_may_ask_and_for_what(site, web, setup):
     assert web.get(path.format(0, "revision")).status_code == 422
     catalog = web.get("/api/v1/vulnerability-evidence/cve-2021-44228").json()
     assert (catalog["state"], catalog["verdict"], "component" in catalog) == ("found", None, False)
-    for wrong in ("GHSA-jfh8-c2jp-5v3q", "CVE-1", "log4j"):
-        assert web.get(f"/api/v1/vulnerability-evidence/{wrong}").status_code == 422
+    for wrong in ("log4j", "CVE-2021-44228'", "A" * 60 + "-12345", "CVE-2021-44228?purl=npm/x"):
+        assert web.get(f"/api/v1/vulnerability-evidence/{wrong}").status_code == 422, wrong
     web.cookies.clear()
     assert web.get(path.format(0, "revision")).status_code == 401
     assert web.get("/api/v1/vulnerability-evidence/CVE-2021-44228").status_code == 401

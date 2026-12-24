@@ -6,8 +6,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
+from .config import get_settings
 from .db import get_db
 from .data_updates import reference_access
+from .knowledge_search import kisa_notices as knowledge_notices
 from .models import JobState, SbomRun, Release, User, now
 from .security import require_permission, run_scope
 from .ssvc_api import authenticated_csrf, load_run, current_revision, analysis_ready
@@ -30,15 +32,25 @@ def status(db=Depends(get_db), principal=Depends(require_permission("metadata.vi
 @router.get("/offline-intelligence/kisa")
 def kisa_notices(q: str = Query("", max_length=256), board: str = Query("", max_length=16), page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
                  db=Depends(get_db), principal=Depends(require_permission("vulnerability.view", "metadata.view"))):
-    """KISA notices as imported, whether or not NVD lists the CVE; search covers CVE, title and product."""
+    """KISA notices as imported, whether or not NVD lists the CVE; search covers CVE, title and product.
+
+    The reference data holds only notices with a CVE. The knowledge release adds the ones without, and any other that is missing here."""
     dataset = active_reference_document(db, kinds={"kisa"})["datasets"].get("kisa", {"sources": [], "records": []})
     term = q.strip().casefold()
     rows = [record for record in dataset["records"] if (not board or record["board"] == board) and (
         not term or term in " ".join([record["title"], *record["cves"], *(row.get("product", "") for row in record["products"])]).casefold())]
     rows.sort(key=lambda record: (record["noticeDate"], int(record["nttId"])), reverse=True)
     start = (page - 1) * size
-    return {"sources": [{key: source.get(key) for key in ("id", "sourceUrl", "dataDate", "fetchedAt", "status", "recordCount")} for source in dataset["sources"]],
-            "items": rows[start:start + size], "total": len(rows), "page": page, "size": size}
+    sources = [{key: source.get(key) for key in ("id", "sourceUrl", "dataDate", "fetchedAt", "status", "recordCount")} for source in dataset["sources"]]
+    place = lambda record: (record["board"], str(record["nttId"]))
+    by = {place(record): record for record in dataset["records"]}
+    db.rollback()  # gives the connection back before a long read
+    knowledge = knowledge_notices(get_settings(), q.strip(), board, [(record["noticeDate"], *place(record)) for record in rows], start, size)
+    if knowledge["state"] != "found":
+        return {"sources": sources, "knowledge": {"state": knowledge["state"]}, "items": rows[start:start + size], "total": len(rows), "page": page, "size": size}
+    return {"sources": sources, "knowledge": {key: knowledge[key] for key in ("state", "build", "count", "withoutCve", "dataDate", "stale")},
+            # The knowledge finds more words, so it can give a notice that the reference data has as well: that one carries the scores.
+            "items": [by[row] if isinstance(row, tuple) else by.get(place(row), row) for row in knowledge["rows"]], "total": knowledge["total"], "page": page, "size": size}
 
 @router.get("/offline-intelligence/snapshots/{snapshot_id}")
 def snapshot(snapshot_id: str, offset: int = Query(0, ge=0), size: int = Query(200, ge=1, le=500), db=Depends(get_db), principal=Depends(require_permission("metadata.view", "metadata.manage"))):

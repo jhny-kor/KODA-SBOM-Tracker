@@ -11,7 +11,8 @@ const origin = { record: "nvd:CVE-2021-44228", place: "/a", rule: null };
 const row = { ...origin, kind: "status" as const, text: "2.15.0 미만 영향", full: null, product: "pkg:maven/log4j-core", mark: "", gone: false, own: false, sameName: false };
 const link = { url: "https://example.com/fix", href: "https://example.com/fix", said: ["CNA (patch)"], kinds: ["help" as const], notes: [] };
 const found: Evidence = {
-  state: "found", asked: "CVE-2021-44228", id: "CVE-2021-44228", build: { id: "build-1", builtAt: "2026-12-24T11:13:49+00:00", ageDays: 1, old: false, clockBehind: false },
+  state: "found", asked: "CVE-2021-44228", id: "CVE-2021-44228", build: { id: "build-1", builtAt: "2026-12-24T11:13:49+00:00", ageDays: 1, old: false, stale: [], clockBehind: false },
+  kind: "vulnerability", covers: { describes: [], mentions: [] }, attackPatterns: [],
   title: "Apache Log4j2 JNDI", otherIds: ["GHSA-jfh8-c2jp-5v3q"], quarantined: false, withdrawn: [], replacedBy: [], tags: [], component: true,
   verdict: { result: "affected", headline: "영향(GitHub)", product: "pkg:maven/log4j-core", version: "2.14.1", unused: 2, unusedBy: ["CNA", "NVD"], notes: [], sameName: [Array.from({ length: 7 }, (_, index) => `KISA log4j-core ${index} 영향`), Array.from({ length: 7 }, (_, index) => `CNA log4j-core ${index} 영향`)], fixed: ["2.15.0 (GitHub)"] },
   otherFixed: 0, kisaFixed: ["Apache Log4j: 2.15.0 이상 (KISA)"],
@@ -103,4 +104,26 @@ it("shows why the request failed", async () => {
   vi.mocked(request).mockRejectedValue(new Error("권한이 없습니다"));
   render(<KnowledgeEvidence id="evidence" name="CVE-2021-44228" path="/evidence" />);
   expect(await screen.findByRole("alert")).toHaveTextContent("권한이 없습니다");
+});
+
+it("shows a KISA notice without a CVE and every CVE of a notice, and does not say that nobody wrote a fix", async () => {
+  const notice = { ...found, asked: "KISA-B0000133-1", id: "KISA-B0000133-1", kind: "advisory" as const, verdict: null, component: undefined, title: "한컴오피스 보안 업데이트 권고", kisaFixed: [], statements: [], severity: null, assessments: [] };
+  let panel = await show(notice);
+  expect(within(panel).getByText("다루는 취약점").nextElementSibling).toHaveTextContent("CVE 번호가 적히지 않은 공지");
+  expect(panel).toHaveTextContent("이 공지에서 제품 상태로 읽은 칸이 없습니다. 원문에서 확인하세요. 영향이 없다는 뜻은 아닙니다.");
+  expect(panel).not.toHaveTextContent("적은 출처 없음");
+  expect(panel).not.toHaveTextContent("점수 없음");
+  cleanup();
+  const onSearch = vi.fn();
+  panel = await show({ ...notice, covers: { describes: Array.from({ length: 30 }, (_, index) => `CVE-2026-${1000 + index}`), mentions: ["CVE-2026-9999"] } }, { onSearch });
+  expect(within(panel).getAllByRole("button", { name: /^CVE-2026-1/ })).toHaveLength(30);
+  fireEvent.click(within(panel).getByRole("button", { name: "CVE-2026-9999" }));
+  expect(onSearch).toHaveBeenCalledWith("CVE-2026-9999");
+});
+
+it("shows an entry of the CWE list as what it is", async () => {
+  const panel = await show({ ...found, id: "CWE-79", kind: "weakness", title: "Cross-site Scripting", attackPatterns: ["CAPEC-63"] });
+  expect(panel).toHaveTextContent("약점(CWE) 목록의 항목입니다");
+  expect(panel).toHaveTextContent("공격 패턴: CAPEC-63");
+  expect(panel).not.toHaveTextContent("영향");
 });

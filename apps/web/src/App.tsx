@@ -38,6 +38,7 @@ import CveSearchPanel from "./CveSearch";
 import KisaAdvisoriesPanel from "./KisaAdvisories";
 import { KnowledgeDataPanel } from "./KnowledgeData";
 import { KnowledgeEvidence } from "./KnowledgeEvidence";
+import KnowledgeSearchPanel from "./KnowledgeSearch";
 import EnvironmentAdministrators from "./EnvironmentAdministrators";
 import RunMetadataEditor from "./RunMetadataEditor";
 import ExternalReadTokens from "./ExternalReadTokens";
@@ -1358,16 +1359,17 @@ export function SettingsPage({ users, services, environments = [], tokens, ldapS
   ] as const).filter(item => item.visible);
   const canAccessIntegration = integrationTabs.length > 0;
   const activeIntegrationTab = (integrationTabs.find(item => item.id === integrationTab) ?? integrationTabs[0])?.id;
-  const [vulnerabilityDataTab, setVulnerabilityDataTab] = useState<"external" | "private" | "metadata" | "cve" | "kisa">(initialTab === "private-vulnerabilities" ? "private" : initialTab === "metadata" ? "metadata" : initialTab === "cve-search" ? "cve" : "external");
+  const [vulnerabilityDataTab, setVulnerabilityDataTab] = useState<"external" | "private" | "metadata" | "cve" | "kisa" | "search">(initialTab === "private-vulnerabilities" ? "private" : initialTab === "metadata" ? "metadata" : initialTab === "cve-search" ? "cve" : "external");
   const canExternalData = isAdmin && canVulnerability;
   const canPrivateData = isAdmin && (canMetadata || canMetadataManage);
   const canMetadataData = canMetadata || canMetadataManage;
   const canCveData = canVulnerability || canMetadata;
-  const canSelectedVulnerabilityData = vulnerabilityDataTab === "cve" || vulnerabilityDataTab === "kisa" ? canCveData : vulnerabilityDataTab === "external" ? canExternalData : vulnerabilityDataTab === "private" ? canPrivateData : canMetadataData;
+  const canSelectedVulnerabilityData = ["cve", "kisa", "search"].includes(vulnerabilityDataTab) ? canCveData : vulnerabilityDataTab === "external" ? canExternalData : vulnerabilityDataTab === "private" ? canPrivateData : canMetadataData;
   const activeVulnerabilityDataTab = canSelectedVulnerabilityData ? vulnerabilityDataTab : canExternalData ? "external" : canPrivateData ? "private" : canMetadataData ? "metadata" : "cve";
   const vulnerabilityDataTabs = ([
     { id: "cve", label: "CVE 검색", visible: canCveData },
     { id: "kisa", label: "KISA", visible: canCveData },
+    { id: "search", label: "통합 검색", visible: canCveData && !previewMode },
     { id: "external", label: "공개 참조 자료", visible: canExternalData },
     { id: "private", label: "자체 등록 취약점", visible: canPrivateData },
     { id: "metadata", label: "자료 현황·영향", visible: canMetadataData },
@@ -1530,6 +1532,7 @@ export function SettingsPage({ users, services, environments = [], tokens, ldapS
       </div>
       {activeVulnerabilityDataTab === "cve" && canCveData && <div id="vulnerability-data-panel-cve" role="tabpanel" aria-labelledby="vulnerability-data-tab-cve"><CveSearchPanel onOpenRun={canProjectRuns ? runId => { void fetchRun(runId).then(run => onOpenRun?.(run)).catch(cause => setMessage(cause instanceof Error ? cause.message : "연결된 회차를 열지 못했습니다.")); } : undefined} /></div>}
       {activeVulnerabilityDataTab === "kisa" && canCveData && <div id="vulnerability-data-panel-kisa" role="tabpanel" aria-labelledby="vulnerability-data-tab-kisa"><KisaAdvisoriesPanel /></div>}
+      {activeVulnerabilityDataTab === "search" && canCveData && <div id="vulnerability-data-panel-search" role="tabpanel" aria-labelledby="vulnerability-data-tab-search"><KnowledgeSearchPanel /></div>}
       {activeVulnerabilityDataTab === "external" && canExternalData && <div id="vulnerability-data-panel-external" role="tabpanel" aria-labelledby="vulnerability-data-tab-external"><VulnerabilityPage embedded bundles={bundles} canManage={canVulnerabilityManage} onSync={onSync} onBaselineRefresh={onBaselineRefresh} onActivate={onActivate} /></div>}
       {activeVulnerabilityDataTab === "private" && canPrivateData && <div id="vulnerability-data-panel-private" role="tabpanel" aria-labelledby="vulnerability-data-tab-private"><PrivateVulnerabilitiesPanel canManage={canMetadataManage}/></div>}
       {activeVulnerabilityDataTab === "metadata" && canMetadataData && <div id="vulnerability-data-panel-metadata" role="tabpanel" aria-labelledby="vulnerability-data-tab-metadata">
