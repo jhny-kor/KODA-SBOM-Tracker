@@ -76,7 +76,11 @@ class Site:
             with sqlite3.connect(folder / "knowledge.db") as db:
                 db.executescript(database)
             db.close()
-        build |= {"built_at": built_at, "counts": {"tables": {"meta": 6, "claim": 2}}} | dict(manifest)
+        today = datetime.now(UTC).date().isoformat()
+        build |= {"built_at": built_at, "counts": {"tables": {"meta": 6, "claim": 2}}, "overrides": [], "sources": [
+            {"id": "nvd", "data_date": today, "checked_at": built_at, "freshness": {"basis": "dataDate", "max_age_days": 3}},
+            {"id": "kisa", "data_date": today, "checked_at": "2020-01-01T00:00:00+00:00", "freshness": {"basis": "checkedAt", "max_age_days": 7}},
+        ]} | dict(manifest)
         (folder / "build-manifest.json").write_text(json.dumps(build))
         (folder / "quarantined-ids.json").write_text("[]")
         (folder / "validation-report.json").write_text("{}")
@@ -161,6 +165,9 @@ REFUSED = {
     "행이 모자람": (dict(database="DELETE FROM claim WHERE n = 2"), "행 수"),
     "매니페스트의 표 이름이 다름": (dict(manifest={"counts": {"tables": {"claim_missing": 1}}}), "표의 목록"),
     "매니페스트가 행 수를 빠뜨림": (dict(manifest={"counts": {"tables": {"meta": 6}}}), "표의 목록"),
+    "출처 기준일이 없음": (dict(manifest={"sources": [{"id": "nvd"}]}), "형식이 잘못"),
+    "출처 기준일이 비어 있음": (dict(manifest={"sources": [{"id": "kisa", "data_date": None, "checked_at": "2026-12-24", "freshness": {"basis": "checkedAt", "max_age_days": 7}}]}), "형식이 잘못"),
+    "허용 기록에 사유가 없음": (dict(manifest={"overrides": [{"source": "kisa", "check": "drop"}]}), "형식이 잘못"),
     "WAL 모드": (dict(database="PRAGMA journal_mode=WAL"), "WAL"),
     "SQLite가 아님": (dict(before_sign=lambda folder: (folder / "knowledge.db").write_bytes(b"x" * 4096)), "SQLite 파일이 아니거나"),
     "빌드 매니페스트가 JSON이 아님": (dict(before_sign=lambda folder: (folder / "build-manifest.json").write_text("{")), "형식이 잘못"),
@@ -332,7 +339,7 @@ def test_revoked_or_missing_key_stops_import_reading_and_rollback(site):
         knowledge.stage(settings, site.package(20261203000000))
 
 
-def test_changed_release_is_not_read_or_returned_to(site):
+def test_changed_release_is_not_read_or_returned_to(site, monkeypatch):
     settings = get_settings()
     site.activate(20261201000000)
     site.activate(20261202000000)
@@ -341,8 +348,10 @@ def test_changed_release_is_not_read_or_returned_to(site):
         database = site.root / "releases-knowledge" / state[name]["name"] / "knowledge.db"
         database.write_bytes(database.read_bytes() + b"x")
     assert knowledge.status(settings)["state"] == "unavailable"
-    with pytest.raises(DataUpdateError, match="서명된 해시와"):
-        knowledge.approved(settings)
+    with monkeypatch.context() as patch:  # 5 GB are not hashed again for every request
+        patch.setattr(knowledge, "_verify_hashes", lambda *_: pytest.fail("hashed again"))
+        with pytest.raises(DataUpdateError, match="서명된 해시와"):
+            knowledge.approved(settings)
     with pytest.raises(DataUpdateError, match="서명된 해시와"):
         knowledge.rollback(settings, "r1", "build-20261202000000")
     assert knowledge.read_state(settings) == state
@@ -427,18 +436,22 @@ def upload(client, package):
 def test_upload_apply_rollback_and_audit(site, web):
     db, client = web
     status = lambda: client.get(f"{BUNDLES}/knowledge/status").json()
-    assert (status()["state"], status()["current"]) == ("empty", None)
+    assert (status()["state"], status()["current"], status()["lastJob"]) == ("empty", None, None)
     for sequence in (20261201000000, 20261202000000, 20261203000000):
-        validated = upload(client, site.package(sequence))
+        accepted = [{"source": "kisa", "check": "drop", "reason": f"사유 {sequence}"}]
+        validated = upload(client, site.package(sequence, manifest={"overrides": [accepted[0] | {"input": "0" * 64}]}))
         assert (validated["state"], validated["version"]) == ("completed", f"build-{sequence}"), validated
+        assert validated["release"]["overrides"] == accepted  # shown before it is applied
         assert not status()["current"] or status()["current"]["sequence"] != str(sequence)  # checking alone activates nothing
         applied = job(client, client.post(f"{BUNDLES}/jobs/{validated['id']}/apply", headers=HEADERS))
         assert applied["state"] == "completed", applied
     assert applied["removedBuilds"] == ["build-20261201000000"]
-    assert (status()["state"], status()["current"]["sequence"]) == ("active", "20261203000000")
+    assert (status()["state"], status()["current"]["sequence"], status()["lastJob"]["id"]) == ("active", "20261203000000", applied["id"])
+    assert status()["current"]["overrides"] == accepted
+    assert [(source["id"], source["status"]) for source in status()["sources"]] == [("nvd", "fresh"), ("kisa", "stale")]
 
     refused = upload(client, site.package(20261203000000))
-    assert refused["state"] == "failed" and "더 오래된" in refused["error"]
+    assert refused["state"] == "failed" and "더 오래된" in refused["error"] and status()["lastJob"]["error"] == refused["error"]
     back = job(client, client.post(f"{BUNDLES}/knowledge/rollback", headers=HEADERS))
     assert (back["state"], back["version"]) == ("completed", "build-20261202000000")
     assert status()["current"]["sequence"] == "20261202000000"
@@ -487,6 +500,10 @@ def test_two_rollback_requests_go_back_once(site, web):
     first, second = (client.post(f"{BUNDLES}/knowledge/rollback", headers=HEADERS) for _ in range(2))
     assert job(client, first)["state"] == "completed"
     assert "그사이" in job(client, second)["error"] and site.active()[0] == "build-20261201000000"
+    # A repeat after the first one finished, from a page that still shows the old build.
+    assert client.post(f"{BUNDLES}/unified/rollback?expectedBaseVersion=x", headers=HEADERS).status_code == 422
+    late = client.post(f"{BUNDLES}/knowledge/rollback?expectedBaseVersion=build-20261202000000", headers=HEADERS)
+    assert "그사이" in job(client, late)["error"] and site.active()[0] == "build-20261201000000"
     (site.root / ".knowledge.json").unlink()
     assert client.post(f"{BUNDLES}/knowledge/rollback", headers=HEADERS).status_code == 409
 
@@ -508,7 +525,7 @@ def test_unified_data_and_analysis_are_untouched(site, web):
     assert not (site.root / "releases").exists() and not (site.root / ".managed.json").exists()
     queued = client.post(f"{BUNDLES}/jobs/{validated['id']}/apply", headers=HEADERS)
     assert client.get(f"{BUNDLES}/unified/status").json()["pendingJobs"] == []
-    assert [item["id"] for item in client.get(f"{BUNDLES}/knowledge/status").json()["pendingJobs"]] == [queued.json()["id"]]
+    assert client.get(f"{BUNDLES}/knowledge/status").json()["lastJob"]["id"] == queued.json()["id"]
     assert job(client, queued)["state"] == "completed"
     assert client.get(f"{BUNDLES}/unified/status").json()["available"] is False
 
@@ -526,6 +543,7 @@ def test_unified_data_and_analysis_are_untouched(site, web):
 
     db.add(Job(kind="vulnerability_data_update", payload={"action": "purge", "kind": "unified"}))
     db.commit()
+    assert client.get(f"{BUNDLES}/knowledge/status").json()["lastJob"]["id"] == waiting[1].json()["id"]  # not the newer purge
     assert asyncio.run(worker.process_data_update_one())
     assert job(client, client.post(f"{BUNDLES}/jobs/{waiting[1].json()['id']}/apply", headers=HEADERS))["state"] == "completed"  # checked before the purge
     assert site.active()[0] == "build-20261203000000"

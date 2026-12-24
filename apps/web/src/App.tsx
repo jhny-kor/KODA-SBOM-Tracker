@@ -36,6 +36,7 @@ import { policyCountLabel } from "./policy";
 import LibrariesPage from "./Libraries";
 import CveSearchPanel from "./CveSearch";
 import KisaAdvisoriesPanel from "./KisaAdvisories";
+import { KnowledgeDataPanel } from "./KnowledgeData";
 import EnvironmentAdministrators from "./EnvironmentAdministrators";
 import RunMetadataEditor from "./RunMetadataEditor";
 import ExternalReadTokens from "./ExternalReadTokens";
@@ -1191,6 +1192,7 @@ function VulnerabilityPage({ bundles, onSync, onBaselineRefresh, canManage, embe
   return <section className={embedded ? "settings-panel generic-page" : "page generic-page"}>
     {!embedded && <div className="page-heading"><h1>취약점 데이터</h1></div>}
     <UnifiedVulnerabilityDataPanel canManage={canManage} onChanged={onSync} onBaselineRefresh={onBaselineRefresh} />
+    {canManage && <KnowledgeDataPanel />}
     <details><summary>과거 반입 기록 ({bundles.length}개)</summary><p>과거 기록은 현재 파일의 존재·활성 상태를 보증하지 않습니다. 위 통합 자료 상태를 기준으로 확인하세요.</p>
       <div className="table-scroll"><ResizableTable><thead><tr><th>기록된 번들</th><th>Grype 기준일</th><th>NVD 기준일</th><th>KEV 기준일</th><th>반입 시각</th></tr></thead><tbody>
         {visibleBundles.map(item => <tr key={item.id}><td>{item.version}</td><td>{item.dataAsOf || "미확인"}</td><td>{item.nvdDataAsOf || "미확인"}</td><td>{item.kevDataAsOf || "미확인"}</td><td>{formatSeoulDateTime(item.importedAt)}</td></tr>)}

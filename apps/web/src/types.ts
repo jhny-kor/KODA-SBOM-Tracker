@@ -229,9 +229,17 @@ export interface VulnerabilityBundle {
   importedAt: string;
 }
 
+export interface KnowledgeRelease {
+  buildId: string;
+  builtAt: string;
+  notAfter: string;
+  keyId: string;
+  overrides?: { source: string; check: string; reason: string }[];
+}
+
 export interface VulnerabilityDataJob {
   id: string;
-  kind: "grype-db" | "vuln-data" | "unified";
+  kind: "grype-db" | "vuln-data" | "unified" | "knowledge";
   action?: "validate" | "apply" | "rollback" | "purge";
   state: JobState;
   attempts: number;
@@ -242,6 +250,8 @@ export interface VulnerabilityDataJob {
   fileSha256?: string | null;
   bytes?: number | null;
   expectedBaseVersion?: string | null;
+  release?: KnowledgeRelease | null;
+  removedBuilds?: string[] | null;
   createdAt: string;
   updatedAt: string;
 }

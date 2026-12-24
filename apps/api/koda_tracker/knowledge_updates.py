@@ -19,6 +19,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import threading
 import uuid
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -173,8 +174,23 @@ def _check_importable(metadata: dict[str, str], state: dict) -> None:
           f"이미 적용한 자료와 같거나 더 오래된 지식 자료입니다: {metadata['BUILD_SEQUENCE']}, 지금까지 적용한 최고 순번 {state['highestSequence']}")
 
 
-def _check_database(folder: Path, metadata: dict[str, str]) -> str:
-    """The signed bytes are a readable database of the shape its manifest declares.  Returns the build ID."""
+def _sources(folder: Path) -> list[dict]:
+    """The dates of each source and whether it is past its own age limit."""
+    def moment(value: str) -> datetime:
+        parsed = datetime.fromisoformat(value)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)  # some sources give a date only
+
+    now, result = datetime.now(timezone.utc), []
+    for source in json.loads((folder / "build-manifest.json").read_text(encoding="utf-8"))["sources"]:
+        data, checked = moment(source["data_date"]), moment(source["checked_at"])
+        age = now - (checked if source["freshness"]["basis"] == "checkedAt" else data)
+        result.append({"id": str(source["id"]), "dataDate": source["data_date"], "checkedAt": source["checked_at"],
+                       "status": "stale" if age > timedelta(days=source["freshness"]["max_age_days"]) else "fresh"})
+    return result
+
+
+def _check_database(folder: Path, metadata: dict[str, str]) -> dict:
+    """The signed bytes are a readable database of the shape its manifest declares.  Returns what the release has to say of itself."""
     built = json.loads((folder / "build-manifest.json").read_text(encoding="utf-8"))
     _need((str(built["build_sequence"]), built["built_at"], built["schema_version"], built["comparator_version"])
           == tuple(metadata[key] for key in ("BUILD_SEQUENCE", "BUILT_AT", "SCHEMA_VERSION", "COMPARATOR_VERSION")),
@@ -201,7 +217,9 @@ def _check_database(folder: Path, metadata: dict[str, str]) -> str:
             # The builder counts meta before it adds the logical hash.
             actual = db.execute(f'SELECT count(*) FROM "{table}"' + (" WHERE key <> 'logical_hash'" if table == "meta" else "")).fetchone()[0]
             _need(actual == expected, f"knowledge.db의 행 수가 매니페스트와 다릅니다: {table} {actual}, 매니페스트 {expected}")
-    return built["build_id"]
+    _sources(folder)  # refuse now what the status could not show later
+    return {"buildId": built["build_id"],  # and the check failures that the publisher accepted, with the reason
+            "overrides": [{key: str(item[key]) for key in ("source", "check", "reason")} for item in built["overrides"]]}
 
 
 def stage(settings: Settings, archive: Path) -> dict:
@@ -223,7 +241,7 @@ def stage(settings: Settings, archive: Path) -> dict:
         metadata, hashes = _verify(folder)
         _check_importable(metadata, state)
         _verify_hashes(folder, hashes)
-        build_id = _check_database(folder, metadata)
+        described = _check_database(folder, metadata)
         _publish_permissions(folder)
         for name in FILES:  # the state file must never outlive the data it names
             with (folder / name).open("rb") as handle:
@@ -233,7 +251,7 @@ def stage(settings: Settings, archive: Path) -> dict:
         if isinstance(exc, (KeyError, TypeError, ValueError, sqlite3.Error)) and not isinstance(exc, DataUpdateError):
             raise DataUpdateError(f"지식 자료의 형식이 잘못되었습니다: {exc!r}") from exc
         raise
-    return {"name": folder.name, "buildId": build_id, "sequence": metadata["BUILD_SEQUENCE"], "builtAt": metadata["BUILT_AT"],
+    return {"name": folder.name, **described, "sequence": metadata["BUILD_SEQUENCE"], "builtAt": metadata["BUILT_AT"],
             "notAfter": metadata["NOT_AFTER"], "keyId": metadata["KEY_ID"], "schemaVersion": metadata["SCHEMA_VERSION"],
             "comparatorVersion": metadata["COMPARATOR_VERSION"], "manifestSha256": _sha256(folder / MANIFEST)}
 
@@ -300,11 +318,18 @@ def run_job(settings: Settings, action: str, payload: dict, job_id: str) -> dict
 
 # --- reading ------------------------------------------------------------------------------------------------
 
+_hashing = threading.Lock()
+
+
 @lru_cache(maxsize=2)
-def _verified(folder: Path, _identities) -> dict[str, str]:
+def _verified(folder: Path, _identities) -> tuple[dict[str, str], str]:
+    """The signed metadata and what is wrong with the files, so that a damaged release is not hashed again and again either."""
     metadata, hashes = _verify(folder)
-    _verify_hashes(folder, hashes)
-    return metadata
+    try:
+        _verify_hashes(folder, hashes)
+    except DataUpdateError as exc:
+        return metadata, str(exc)
+    return metadata, ""
 
 
 def approved(settings: Settings) -> tuple[Path, dict[str, str]] | None:
@@ -316,18 +341,22 @@ def approved(settings: Settings) -> tuple[Path, dict[str, str]] | None:
         return None
     folder = _release(settings, current["name"])
     watched = [*(folder / name for name in sorted(FILES)), *(path for path in sorted(KEYS.iterdir()) if path.is_file())]
-    return folder, _verified(folder, tuple(_file_identity(path) for path in watched))
+    with _hashing:  # requests that arrive while 5 GB is being hashed wait for that one result
+        metadata, problem = _verified(folder, tuple(_file_identity(path) for path in watched))
+    _need(not problem, problem)
+    return folder, metadata
 
 
 def status(settings: Settings) -> dict:
-    result = {"state": "empty", "available": False, "expired": False, "current": None, "previous": None, "keyIds": [], "brokenKeyIds": [], "error": None}
+    result = {"state": "empty", "available": False, "expired": False, "current": None, "previous": None, "sources": [],
+              "keyIds": [], "brokenKeyIds": [], "error": None}
     try:
         keys, result["brokenKeyIds"] = trusted_keys()
         result["keyIds"] = sorted(keys)
         state = read_state(settings)
         result.update(current=state["current"], previous=state["previous"])
         if active := approved(settings):
-            result.update(state="active", available=True, expired=datetime.now(timezone.utc) >= _time(active[1]["NOT_AFTER"]))
+            result.update(state="active", available=True, expired=datetime.now(timezone.utc) >= _time(active[1]["NOT_AFTER"]), sources=_sources(active[0]))
     except (OSError, ValueError) as exc:
         result.update(state="unavailable", error=str(exc))
     return result

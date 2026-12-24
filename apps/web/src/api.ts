@@ -1,7 +1,7 @@
 import type { ReanalysisSchedule, ReanalysisCycle, VexReview, VexReviewInput, ReviewEvent, InboxNotification, NotificationDelivery } from "./types";
 import { demoChanges, demoRolePolicyCatalog, demoRuns } from "./demo";
 import { compareStandaloneRuns, getStandaloneCatalogs, getStandaloneRun, getStandaloneRuns, importStandaloneSbom } from "./standalone";
-import type { AuditEvent, AuthUser, CatalogItem, Comparison, ComponentSnapshot, JobState, LdapSettings, PageResult, RolePolicy, RolePolicyCatalog, SbomRun, SbomRunDetail, SbomPolicyDocument, UserSummary, VulnerabilityBundle, VulnerabilityDataJob } from "./types";
+import type { AuditEvent, AuthUser, CatalogItem, Comparison, ComponentSnapshot, JobState, LdapSettings, PageResult, RolePolicy, RolePolicyCatalog, SbomRun, SbomRunDetail, SbomPolicyDocument, UserSummary, VulnerabilityBundle, KnowledgeRelease, VulnerabilityDataJob } from "./types";
 
 export const standaloneMode = import.meta.env.VITE_STANDALONE_MODE === "true";
 export const demoMode = !standaloneMode && import.meta.env.VITE_DEMO_MODE !== "false";
@@ -250,7 +250,7 @@ export async function activateVulnerabilityBundle(version: string) {
   return request<VulnerabilityBundle>(`/api/v1/vulnerability-data-bundles/${encodeURIComponent(version)}/activate`, { method: "POST" });
 }
 
-export function uploadVulnerabilityData(kind: "grype-db" | "vuln-data" | "unified", file: File) {
+export function uploadVulnerabilityData(kind: "grype-db" | "vuln-data" | "unified" | "knowledge", file: File) {
   if (previewMode) return Promise.resolve({ id: `preview-${Date.now()}`, kind, action: "validate", state: "completed", attempts: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as VulnerabilityDataJob);
   return request<VulnerabilityDataJob>(`/api/v1/vulnerability-data-bundles/upload?kind=${encodeURIComponent(kind)}`, { method: "POST", body: file });
 }
@@ -507,6 +507,25 @@ export interface UnifiedVulnerabilityStatus {
 }
 export function fetchUnifiedVulnerabilityStatus() {
   return request<UnifiedVulnerabilityStatus>("/api/v1/vulnerability-data-bundles/unified/status");
+}
+
+export interface KnowledgeStatus {
+  state: "active" | "empty" | "unavailable";
+  available: boolean;
+  expired: boolean;
+  current: KnowledgeRelease | null;
+  previous: KnowledgeRelease | null;
+  sources: {id: string; dataDate: string; checkedAt: string; status: "fresh" | "stale"}[];
+  keyIds: string[];
+  brokenKeyIds: string[];
+  error: string | null;
+  lastJob: VulnerabilityDataJob | null;
+}
+export function fetchKnowledgeStatus() {
+  return request<KnowledgeStatus>("/api/v1/vulnerability-data-bundles/knowledge/status");
+}
+export function rollbackKnowledge(expectedBaseVersion: string) {
+  return request<VulnerabilityDataJob>(`/api/v1/vulnerability-data-bundles/knowledge/rollback?expectedBaseVersion=${encodeURIComponent(expectedBaseVersion)}`, {method: "POST"});
 }
 
 export function fetchActiveCveBaseline(signal: AbortSignal) {
