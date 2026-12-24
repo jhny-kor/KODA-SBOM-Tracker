@@ -3023,8 +3023,8 @@ _DATA_UPDATE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 
 
 async def _stage_data_update_request(request: Request, *, kind: str) -> tuple[Path, str, int]:
-    if kind not in {"grype-db", "vuln-data", "unified"}:
-        raise HTTPException(422, "데이터 종류는 unified, grype-db 또는 vuln-data여야 합니다")
+    if kind not in {"grype-db", "vuln-data", "unified", "knowledge"}:
+        raise HTTPException(422, "데이터 종류는 unified, grype-db, vuln-data 또는 knowledge여야 합니다")
     spool = get_settings().data_update_spool_dir
     spool.mkdir(parents=True, exist_ok=True)
     # The data worker detects the actual archive format from its contents.
@@ -3062,6 +3062,7 @@ def _data_job_payload(job: Job) -> dict:
         "fileSha256": payload.get("fileSha256"),
         "bytes": payload.get("bytes"),
         "expectedBaseVersion": payload.get("expectedBaseVersion"),
+        "removedBuilds": payload.get("removedBuilds"),
         "createdAt": job.created_at.isoformat(),
         "updatedAt": job.updated_at.isoformat(),
     }
@@ -3122,7 +3123,15 @@ def unified_vulnerability_status(db: Session = Depends(get_db), _admin=Depends(r
     if not available and state == "active": state = "unavailable"
     dates = {"grype-db":metadata.get("GRYPE_DATASET_DATE",metadata.get("DATASET_DATE")), "nvd":metadata.get("NVD_DATASET_DATE"),"kev":metadata.get("KEV_DATASET_DATE"),"epss":metadata.get("EPSS_DATASET_DATE")}
     busy = _running_data_readers(db) or bool(pending) or release_busy(settings)
-    return {"state":state,"available":available,"currentVersion":current.version if available else None,"expectedBaseVersion":current.version if current else None,"managed":marker is not None,"signatureRequired":True,"verification":verification_status(settings),"referenceSources":sources,"datasets":[{"kind":kind,"dataDate":value,"status":"available" if value and available else "missing"} for kind,value in dates.items()],"pendingJobs":[_data_job_payload(job) for job in pending],"canPurge":not busy,"blockedReason":("분석 또는 데이터 작업이 진행 중입니다. 완료 후 재시도하십시오" if busy else error)}
+    return {"state":state,"available":available,"currentVersion":current.version if available else None,"expectedBaseVersion":current.version if current else None,"managed":marker is not None,"signatureRequired":True,"verification":verification_status(settings),"referenceSources":sources,"datasets":[{"kind":kind,"dataDate":value,"status":"available" if value and available else "missing"} for kind,value in dates.items()],"pendingJobs":[_data_job_payload(job) for job in pending if (job.payload or {}).get("kind") != "knowledge"],"canPurge":not busy,"blockedReason":("분석 또는 데이터 작업이 진행 중입니다. 완료 후 재시도하십시오" if busy else error)}
+
+
+@app.get("/api/v1/vulnerability-data-bundles/knowledge/status")
+def knowledge_status(db: Session = Depends(get_db), _admin=Depends(require_admin), _permission=Depends(require_permission("vulnerability.manage"))) -> dict:
+    from .knowledge_updates import status
+
+    jobs = db.scalars(select(Job).where(Job.kind == "vulnerability_data_update", Job.state.in_([JobState.QUEUED, JobState.RUNNING])).order_by(Job.created_at))
+    return {**status(get_settings()), "pendingJobs": [_data_job_payload(job) for job in jobs if (job.payload or {}).get("kind") == "knowledge"]}
 
 
 class PurgeVulnerabilityBody(BaseModel):
@@ -3152,7 +3161,9 @@ async def upload_vulnerability_data_bundle(
     _csrf=Depends(require_csrf),
 ) -> dict:
     archive, file_sha256, size = await _stage_data_update_request(request, kind=kind)
-    payload = {"action": "validate", "kind": kind, "archive": str(archive), "fileSha256": file_sha256, "bytes": size, "expectedBaseVersion": _current_update_version()}
+    payload = {"action": "validate", "kind": kind, "archive": str(archive), "fileSha256": file_sha256, "bytes": size}
+    if kind != "knowledge":  # a knowledge package carries its own order (BUILD_SEQUENCE)
+        payload["expectedBaseVersion"] = _current_update_version()
     job = Job(kind="vulnerability_data_update", run_id=None, payload=payload)
     db.add(job)
     db.flush()
@@ -3189,9 +3200,18 @@ def apply_vulnerability_data_job(job_id: str, db: Session = Depends(get_db), pri
 
 @app.post("/api/v1/vulnerability-data-bundles/{kind}/rollback", status_code=202)
 def rollback_vulnerability_data_bundle(kind: str, version: str | None = Query(default=None), db: Session = Depends(get_db), principal=Depends(require_admin), _permission=Depends(require_permission("vulnerability.manage")), _csrf=Depends(require_csrf)) -> dict:
-    if kind not in {"grype-db", "vuln-data", "unified"}:
-        raise HTTPException(422, "데이터 종류는 unified, grype-db 또는 vuln-data여야 합니다")
-    job = Job(kind="vulnerability_data_update", run_id=None, payload={"action": "rollback", "kind": kind, "version": version})
+    if kind not in {"grype-db", "vuln-data", "unified", "knowledge"}:
+        raise HTTPException(422, "데이터 종류는 unified, grype-db, vuln-data 또는 knowledge여야 합니다")
+    if kind == "knowledge" and version is not None:
+        raise HTTPException(422, "지식 자료는 바로 이전 자료로만 되돌릴 수 있습니다")
+    payload = {"action": "rollback", "kind": kind, "version": version}
+    if kind == "knowledge":
+        from .knowledge_updates import active_build
+        try:
+            payload["expectedBaseVersion"] = active_build(get_settings())
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    job = Job(kind="vulnerability_data_update", run_id=None, payload=payload)
     db.add(job)
     db.flush()
     audit(db, principal.username, "vuln_data.rollback", "vulnerability_data_job", job.id, {"kind": kind, "version": version})

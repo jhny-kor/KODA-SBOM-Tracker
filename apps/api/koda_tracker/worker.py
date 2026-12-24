@@ -14,16 +14,16 @@ from sqlalchemy import select
 from .config import get_settings
 from .db import SessionLocal
 from .models import Job, JobState, ProcessingState, SbomRun
-from .services import analyze_offline
+from .services import analyze_offline, audit
 from .sbom_normalization import prepare_run, normalization_tick
 
 DATA_UPDATE_KINDS = {"data_update", "vulnerability_data_update"}
 
 
-def _purge_spooled_uploads(spool: Path) -> None:
+def _purge_spooled_uploads(spool: Path, keep: set[str] = frozenset()) -> None:
     """Remove generated upload names, including the old tar.gz spelling."""
     for archive in spool.iterdir():
-        if re.fullmatch(r"upload-[0-9a-f]{32}\.(?:archive|tar\.gz)", archive.name):
+        if archive.name not in keep and re.fullmatch(r"upload-[0-9a-f]{32}\.(?:archive|tar\.gz)", archive.name):
             if archive.is_file() or archive.is_symlink():
                 archive.unlink(missing_ok=True)
 
@@ -78,9 +78,9 @@ async def process_data_update_one() -> bool:
             action = payload.get("action", "validate")
             kind = payload.get("kind")
             engine = DataUpdateEngine(get_settings())
-            if kind not in {"grype-db", "vuln-data", "unified"}:
+            if kind not in {"grype-db", "vuln-data", "unified", "knowledge"}:
                 raise RuntimeError("데이터 갱신 작업의 종류가 없습니다")
-            if action in {"apply", "rollback", "purge"}:
+            if kind != "knowledge" and action in {"apply", "rollback", "purge"}:  # analyses do not read knowledge
                 if db.scalar(select(Job.id).where(Job.kind.in_(["analyze", "process_run"]), Job.state == JobState.RUNNING).limit(1)):
                     if payload.get("phase") == "applying":
                         # A restart interrupted this job after it published the
@@ -91,7 +91,11 @@ async def process_data_update_one() -> bool:
                     raise RuntimeError("분석이 진행 중입니다. 완료 후 데이터 작업을 재시도하십시오")
                 write_access = engine.exclusive_access()
                 leases.enter_context(write_access)
-            if action == "purge":
+            if kind == "knowledge":
+                from .knowledge_updates import run_job
+                job.payload = run_job(get_settings(), action, payload, job.id)
+                audit(db, "data-update-worker", f"knowledge.{action}.complete", "vulnerability_data_job", job.id, {key: job.payload.get(key) for key in ("version", "manifestSha256", "removedBuilds")})
+            elif action == "purge":
                 from .data_updates import purge_reference_database
                 from .offline_intelligence_store import active_reference_document, reference_manifest
                 from .models import AuditEvent
@@ -114,7 +118,9 @@ async def process_data_update_one() -> bool:
                 elif originals.is_dir(): rmtree(originals)
                 spool = get_settings().data_update_spool_dir
                 if spool.resolve() != (engine.root / "staging").resolve() and spool.is_dir():
-                    _purge_spooled_uploads(spool)
+                    # Only knowledge uploads are still queued here, and this purge does not cover them.
+                    waiting = db.scalars(select(Job).where(Job.state == JobState.QUEUED, Job.kind.in_(DATA_UPDATE_KINDS)))
+                    _purge_spooled_uploads(spool, {Path((item.payload or {}).get("archive") or "").name for item in waiting})
                 job.payload = {**payload, "phase":"purged", "result":result}
                 db.add(AuditEvent(actor="data-update-worker",action="vuln_data.purge.complete",target_type="vulnerability_data_job",target_id=job.id,detail={"deleted":result,"sourceManifest":evidence,"preserved":["users","projects","sbom","analysis_results","ssvc","responses","vex","private_vulnerabilities"]}))
             elif action == "validate":
@@ -193,6 +199,11 @@ async def process_data_update_one() -> bool:
             job = db.get(Job, job_id)
             job.state = JobState.FAILED
             job.error = (str(exc) + compensation)[-2000:]
+            from .knowledge_updates import activated_by
+            if payload.get("kind") == "knowledge" and job.attempts < 5 and activated_by(get_settings(), job_id):
+                job.state, job.error = JobState.QUEUED, None  # the release is active and only the record failed: run again to finish it
+            elif payload.get("kind") == "knowledge":
+                audit(db, "data-update-worker", f"knowledge.{action}.refuse", "vulnerability_data_job", job_id, {"version": payload.get("version"), "fileSha256": payload.get("fileSha256"), "reason": job.error})
         db.commit()
         if action == "validate" and payload.get("archive"):
             archive = Path(str(payload["archive"]))

@@ -231,14 +231,15 @@ def purge_reference_database(db, *, job_id):
     for bundle in db.scalars(select(VulnerabilityDataBundle)):
         bundle.active = False
     for queued in db.scalars(select(Job).where(Job.id != job_id, Job.state == JobState.QUEUED)):
-        if queued.kind in {"analyze", "process_run", "data_update", "vulnerability_data_update"}:
+        # Knowledge is not part of this purge: its queued jobs and checked releases stay.
+        if queued.kind in {"analyze", "process_run", "data_update", "vulnerability_data_update"} and (queued.payload or {}).get("kind") != "knowledge":
             queued.state, queued.error = JobState.FAILED, "취약점 데이터 전체 삭제로 취소됨. 통합 파일 반입·적용 후 다시 요청하십시오"
             if queued.run_id:
                 run = db.get(SbomRun, queued.run_id)
                 if run and run.archived_at is None:
                     run.analysis_state, run.state = JobState.FAILED, ProcessingState.FAILED
     for prior in db.scalars(select(Job).where(Job.id != job_id, Job.kind.in_(["data_update","vulnerability_data_update"]))):
-        if (prior.payload or {}).get("phase") == "validated":
+        if (prior.payload or {}).get("phase") == "validated" and prior.payload.get("kind") != "knowledge":
             prior.payload = {**prior.payload,"phase":"purged"}
             prior.error = "참조 자료 전체 삭제로 검증 파일이 제거되었습니다. 통합 파일을 다시 반입하십시오"
     db.flush()
@@ -408,6 +409,20 @@ def _publish_permissions(root: Path) -> None:
     root.chmod(0o755)
 
 
+def _replace_json(path: Path, document: dict) -> None:
+    """Write a small state file so that a crash leaves either the old or the new content."""
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("w") as handle:
+            json.dump(document, handle); handle.flush(); os.fsync(handle.fileno())
+        temporary.chmod(0o644)
+        os.replace(temporary, path)
+        descriptor = os.open(path.parent, os.O_RDONLY)
+        try: os.fsync(descriptor)
+        finally: os.close(descriptor)
+    finally: temporary.unlink(missing_ok=True)
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -479,18 +494,7 @@ class DataUpdateEngine:
             handle.close()
 
     def write_managed(self, state, *, version=None, job_id=None):
-        marker = self.root / ".managed.json"
-        temporary = self.root / (".managed-" + uuid.uuid4().hex)
-        document = {"format": "koda-managed-vulnerability-data-v1", "state": state, "currentVersion": version, "jobId": job_id, "updatedAt": datetime.now(timezone.utc).isoformat()}
-        try:
-            with temporary.open("w") as handle:
-                json.dump(document, handle); handle.flush(); os.fsync(handle.fileno())
-            temporary.chmod(0o644)
-            os.replace(temporary, marker)
-            descriptor = os.open(self.root, os.O_RDONLY)
-            try: os.fsync(descriptor)
-            finally: os.close(descriptor)
-        finally: temporary.unlink(missing_ok=True)
+        _replace_json(self.root / ".managed.json", {"format": "koda-managed-vulnerability-data-v1", "state": state, "currentVersion": version, "jobId": job_id, "updatedAt": datetime.now(timezone.utc).isoformat()})
 
     def _verify_signature(self, root):
         key = require_verification_key(self.settings)

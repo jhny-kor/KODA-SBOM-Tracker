@@ -35,7 +35,9 @@ COPY --from=java_build /classes/ /app/koda_tracker/java/
 COPY --from=grype /grype /usr/local/bin/grype
 COPY --from=koda_grype /grype /usr/local/bin/koda-grype
 COPY --from=cyclonedx /cyclonedx /usr/local/bin/cyclonedx
-RUN pip install --no-cache-dir -c constraints.txt ".[postgres]"
+# openssl writes public keys as 0600 and COPY keeps that; the service runs as another user.
+RUN chmod -R a+rX koda_tracker \
+    && pip install --no-cache-dir -c constraints.txt ".[postgres]"
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/koda-sbom-tracker/
 RUN addgroup --system tracker && adduser --system --ingroup tracker tracker \
     && mkdir -p /var/lib/sbom-tracker/data-updates /var/lib/sbom-tracker/artifacts /var/lib/sbom-tracker/vuln-data \
